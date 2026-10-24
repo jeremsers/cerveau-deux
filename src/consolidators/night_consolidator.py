@@ -44,6 +44,7 @@ from src.llm.prompts import (
     PROMPT_DYNAMIC_TAXONOMY_RULE,
     PROMPT_NIGHT_DAY_SYNTHESIS_SYSTEM,
     PROMPT_NIGHT_CONCEPT_SYNTHESIS_SYSTEM,
+    build_sub_topic_rule,
 )
 from src.utils.atomic_io import atomic_write_text
 from src.utils.cognitive_metrics import compute_focus_tunnels
@@ -54,6 +55,7 @@ from src.utils.markdown_io import (
     parse_concept_file,
     parse_concept_string,
     strip_llm_callouts,
+    taxonomy_frontmatter,
     write_concept_file,
 )
 
@@ -95,6 +97,8 @@ class WindowClassification(BaseModel):
     new_topic_description: Optional[str] = Field(default=None, description="Description courte si nouveau topic.")
     cognitive_mode: str = Field(description="Mode cognitif : production, exploration, chat_ia, gaming, media")
     confidence: float = Field(default=0.9, description="Score de confiance entre 0.0 et 1.0")
+    sub_topic: Optional[str] = Field(default=None, description="Sous-domaine précis DANS le pilier (niveau 2), de préférence un existant.")
+    entities: List[str] = Field(default_factory=list, description="0 à 5 entités nommées précises (outils, projets, œuvres), nom canonique.")
 
 
 class NightConceptSynthesisSchema(BaseModel):
@@ -105,6 +109,8 @@ class NightConceptSynthesisSchema(BaseModel):
     summary_1_line: str = Field(description="Résumé dense en une phrase des travaux et arbitrages réalisés.")
     synthesized_markdown_body: str = Field(description="Corps analytique structuré en Markdown (### Contexte & Problématique, ### Choix Techniques & Implémentation, ### Arbitrages & Prochaines Étapes). Zéro intro Wikipédia.")
     related_concepts: List[str] = Field(default_factory=list, description="2 à 3 titres de concepts connexes.")
+    sub_topic: Optional[str] = Field(default=None, description="Sous-domaine précis DANS le pilier (niveau 2), de préférence un existant.")
+    entities: List[str] = Field(default_factory=list, description="0 à 5 entités nommées précises (outils, projets, œuvres), nom canonique.")
 
 
 class OpenLoopItem(BaseModel):
@@ -307,11 +313,12 @@ class NightConsolidator:
             signatures.setdefault(sig, []).append(row["id"])
 
         logger.info("Signatures uniques identifiées : %d", len(signatures))
-        updates: List[Tuple[int, str, str]] = []
+        updates: List[Tuple[Any, ...]] = []
 
         for (exe, title, ocr), row_ids in tqdm(signatures.items(), desc="Consolidation Nocturne (Signatures)", unit="sig"):
             chosen_topic = None
             chosen_mode = None
+            raw_sub, raw_entities = None, []
 
             if is_ollama_ready:
                 taxonomy_list = "\n".join([f"- `{t}` : {self.tag_descriptions.get(t, '')}" for t in self.allowed_tags])
@@ -322,8 +329,9 @@ class NightConsolidator:
                     f"- Extrait visuel/OCR : {ocr or 'Aucun'}\n\n"
                     f"Taxonomie actuelle autorisée pour semantic_topic :\n{taxonomy_list}\n\n"
                     f"{PROMPT_STRICT_TAXONOMY_RULE}\n"
+                    f"{build_sub_topic_rule(self.db.format_sub_topics_for_prompt())}\n"
                     "Modes cognitifs autorisés : 'production', 'exploration', 'chat_ia', 'gaming', 'media'.\n"
-                    "Assigne le semantic_topic exact et le cognitive_mode le plus pertinent."
+                    "Assigne le semantic_topic exact, le sub_topic, les entities et le cognitive_mode le plus pertinent."
                 )
                 try:
                     res = llm_client.generate_structured(
@@ -337,6 +345,7 @@ class NightConsolidator:
                     )
                     chosen_topic = normalize_to_macro_topic(res.semantic_topic)
                     chosen_mode = res.cognitive_mode
+                    raw_sub, raw_entities = res.sub_topic, res.entities
                 except Exception as exc:
                     logger.debug("Repli heuristique pour [%s] '%s' (%s)", exe, title, exc)
                     chosen_topic, chosen_mode = heuristic_fallback_classification(exe, title, ocr, self.allowed_tags)
@@ -344,8 +353,9 @@ class NightConsolidator:
                 chosen_topic, chosen_mode = heuristic_fallback_classification(exe, title, ocr, self.allowed_tags)
 
             chosen_topic = normalize_to_macro_topic(chosen_topic or "A_Trier")
+            sub_topic, entities = self.db.resolve_taxonomy(chosen_topic, raw_sub, raw_entities)
             for rid in row_ids:
-                updates.append((rid, chosen_topic, chosen_mode))
+                updates.append((rid, chosen_topic, chosen_mode, sub_topic, entities))
 
         # Application de la mise à jour par lots dans SQLite
         if updates:
@@ -840,11 +850,13 @@ class NightConsolidator:
                     if "screen_telemetry" not in tags:
                         tags.append("screen_telemetry")
                     summary_1_line = distilled.summary_1_line.strip()
+                    note_sub, note_entities = self.db.resolve_taxonomy(topic_name, distilled.sub_topic, distilled.entities)
                     synthesized_body = strip_llm_callouts(distilled.synthesized_markdown_body)
                     related_links = [f"[[{rc.strip()}]]" for rc in (distilled.related_concepts or []) if rc.strip()]
                     related_links_str = ", ".join(related_links) if related_links else f"#{topic_name}"
                 else:
                     title = f"{topic_name.replace('_', ' ')} - Travaux du {date_str}"
+                    note_sub, note_entities = None, []
                     slug = f"{generic_slug}-{date_str.replace('-', '')}"
                     tags = [generic_slug, "screen_telemetry"]
                     summary_1_line = f"Synthèse et développements techniques sur {topic_name.replace('_', ' ')} observés le {date_str}."
@@ -874,6 +886,7 @@ class NightConsolidator:
                     origin=["screen_telemetry"],
                     semantic_topic=topic_name,
                     tags=tags,
+                    **taxonomy_frontmatter(note_sub, note_entities),
                     created_at=date_str,
                     updated_at=date_str,
                     total_time_invested_min=duration_secs // 60,

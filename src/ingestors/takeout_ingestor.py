@@ -47,6 +47,7 @@ from src.llm.prompts import (
     PROMPT_SESSION_DISTILLATION_SYSTEM,
     PROMPT_SESSION_DISTILLATION_USER,
     PROMPT_STRICT_TAXONOMY_RULE,
+    build_sub_topic_rule,
     SYSTEM_PROMPT_ANTI_WIKIPEDIA,
 )
 
@@ -84,6 +85,8 @@ class DistilledConceptSchema(BaseModel):
         description="Synthèse structurée en Markdown (sections ### Contexte, ### Arbitrages & Architecture, ### Conclusions & Commandes Clés). Zéro intro Wikipédia."
     )
     related_concepts: List[str] = Field(default_factory=list, description="2 à 3 titres de concepts connexes pour le maillage Obsidian")
+    sub_topic: Optional[str] = Field(default=None, description="Sous-domaine précis DANS le pilier (niveau 2), de préférence un existant.")
+    entities: List[str] = Field(default_factory=list, description="0 à 5 entités nommées précises (outils, projets, œuvres), nom canonique.")
 
 
 from src.ingestors.takeout_parsers import (
@@ -111,6 +114,7 @@ from src.utils.markdown_io import (
     ParsedConceptNote,
     parse_concept_file,
     parse_concept_string,
+    taxonomy_frontmatter,
     write_concept_file,
 )
 
@@ -327,6 +331,8 @@ def perform_burst_clustering(
 class BurstTopicItem(BaseModel):
     cluster_id: str = Field(description="Identifiant exact de la rafale")
     semantic_topic: str = Field(description="L'une des macro-catégories autorisées")
+    sub_topic: Optional[str] = Field(default=None, description="Sous-domaine précis DANS le pilier (niveau 2), de préférence un existant.")
+    entities: List[str] = Field(default_factory=list, description="0 à 5 entités nommées précises (outils, projets, œuvres), nom canonique.")
 
 
 class BurstBatchClassification(BaseModel):
@@ -367,6 +373,7 @@ def classify_burst_clusters(
     logger.info("Classification thématique de %d rafale(s) Search/YouTube...", len(clusters))
 
     resolved: Dict[str, str] = {}
+    resolved_detail: Dict[str, BurstTopicItem] = {}
     if use_llm and llm_client.is_alive():
         allowed = _allowed_taxonomy_block()
         try:
@@ -378,7 +385,8 @@ def classify_burst_clusters(
                 )
                 try:
                     res = llm_client.generate_structured(
-                        prompt=PROMPT_BURST_CLUSTER_USER.format(allowed_taxonomy=allowed, clusters_block=block),
+                        prompt=PROMPT_BURST_CLUSTER_USER.format(allowed_taxonomy=allowed, clusters_block=block)
+                        + "\n" + build_sub_topic_rule(db.format_sub_topics_for_prompt()),
                         response_model=BurstBatchClassification,
                         system=PROMPT_BURST_CLUSTER_SYSTEM,
                         model=settings.MODEL_FAST_VISION,
@@ -395,6 +403,7 @@ def classify_burst_clusters(
                 for item in res.clusters:
                     if item.cluster_id in batch_ids:
                         resolved[item.cluster_id] = normalize_to_macro_topic(item.semantic_topic)
+                        resolved_detail[item.cluster_id] = item
         except VRAMInsufficientError as exc:
             logger.warning("VRAM insuffisante pour classer les rafales au 12B (%s) : repli heuristique.", exc)
         finally:
@@ -406,7 +415,12 @@ def classify_burst_clusters(
         if not topic or topic == "A_Trier":
             topic = heuristic_burst_topic((c["queries"] or "").split(" || "))
         if topic:
-            db.set_cluster_topic(c["cluster_id"], topic)
+            detail = resolved_detail.get(c["cluster_id"])
+            sub_topic, entities = (
+                db.resolve_taxonomy(topic, detail.sub_topic, detail.entities)
+                if detail and resolved.get(c["cluster_id"]) == topic else (None, [])
+            )
+            db.set_cluster_topic(c["cluster_id"], topic, sub_topic=sub_topic, entities=entities)
             classified += 1
     logger.info("%d rafale(s) classée(s) sur %d.", classified, len(clusters))
     return classified
@@ -727,6 +741,7 @@ def save_distilled_concept_note(
             f"- {sess.turn_count} échanges techniques sauvegardés dans SQLite (`chat_messages`)."
         )
         related_list: List[str] = []
+        sub_topic, entities = None, []
         dist_status = "failed_fallback"
     else:
         clean_title = distilled.concept_title
@@ -739,6 +754,7 @@ def save_distilled_concept_note(
         raw_body_md = distilled.synthesized_markdown_body
         body_md = re.sub(r'>\s*\[!abstract\]-[^\n]*\n(?:>[^\n]*\n)*', '', raw_body_md).strip()
         related_list = distilled.related_concepts or []
+        sub_topic, entities = db.resolve_taxonomy(macro_topic, distilled.sub_topic, distilled.entities, sess.timestamp_end)
         dist_status = "success"
 
     created_date_str = sess.timestamp_start.strftime("%Y-%m-%d")
@@ -768,6 +784,7 @@ def save_distilled_concept_note(
         origin=["gemini_takeout"],
         semantic_topic=macro_topic,
         tags=tags_list,
+        **taxonomy_frontmatter(sub_topic, entities),
         session_id=sess.session_id,
         distillation_status=dist_status,
         created_at=created_date_str,
@@ -797,6 +814,8 @@ def save_distilled_concept_note(
         notes_list=[slug],
         summary=summary_1l,
         distillation_status=dist_status,
+        sub_topic=sub_topic,
+        entities=entities,
     )
     return True, dist_status
 
@@ -807,6 +826,7 @@ def _build_distillation_prompt(
     max_user_chars: int,
     max_ai_chars: int,
     max_total_chars: int,
+    sub_topics_block: str = "",
 ) -> str:
     """Construit le prompt de distillation d'une session (taille adaptée à chaque vague)."""
     clean_turns_text: List[str] = []
@@ -815,7 +835,8 @@ def _build_distillation_prompt(
         a_clean = sanitize_turn_text(t.ai_response, max_turn_chars=max_ai_chars)
         clean_turns_text.append(f"### Utilisateur :\n{u_clean}\n\n### Assistant :\n{a_clean}")
     session_text = "\n\n---\n\n".join(clean_turns_text)[:max_total_chars]
-    return PROMPT_SESSION_DISTILLATION_USER.format(allowed_taxonomy=allowed_topics_str, session_text=session_text)
+    prompt = PROMPT_SESSION_DISTILLATION_USER.format(allowed_taxonomy=allowed_topics_str, session_text=session_text)
+    return f"{prompt}\n{build_sub_topic_rule(sub_topics_block)}" if sub_topics_block else prompt
 
 
 def initialize_meta_and_concepts(
@@ -905,7 +926,7 @@ def initialize_meta_and_concepts(
             for sess in vague1_queue:
                 try:
                     distilled_cloud = llm_client.generate_cloud_sota(
-                        prompt=_build_distillation_prompt(sess, allowed_topics_str, 2500, 3500, 20000),
+                        prompt=_build_distillation_prompt(sess, allowed_topics_str, 2500, 3500, 20000, db.format_sub_topics_for_prompt()),
                         system=PROMPT_SESSION_DISTILLATION_SYSTEM,
                         response_model=DistilledConceptSchema,
                     )
@@ -950,7 +971,7 @@ def initialize_meta_and_concepts(
         logger.info("--- DÉMARRAGE VAGUE 1 : gemma4:26b-a4b (Thinking ACTIF, num_predict=8192) [%d sessions] ---", len(vague1_queue))
         with tqdm(total=len(vague1_queue), desc="Distillation Vague 1 (26B Thinking)", unit="sess") as pbar:
             for sess in vague1_queue:
-                user_prompt = _build_distillation_prompt(sess, allowed_topics_str, 2500, 3500, 20000)
+                user_prompt = _build_distillation_prompt(sess, allowed_topics_str, 2500, 3500, 20000, db.format_sub_topics_for_prompt())
 
                 distilled: Optional[DistilledConceptSchema] = None
                 if llm_client.is_alive():
@@ -991,7 +1012,7 @@ def initialize_meta_and_concepts(
 
         with tqdm(total=len(vague2_queue), desc="Distillation Vague 2 (26B No-Think)", unit="sess") as pbar:
             for sess in vague2_queue:
-                user_prompt = _build_distillation_prompt(sess, allowed_topics_str, 800, 1000, 6000)
+                user_prompt = _build_distillation_prompt(sess, allowed_topics_str, 800, 1000, 6000, db.format_sub_topics_for_prompt())
 
                 distilled = None
                 try:
@@ -1036,7 +1057,7 @@ def initialize_meta_and_concepts(
 
         with tqdm(total=len(vague3_queue), desc="Distillation Vague 3 (12B Fallback)", unit="sess") as pbar:
             for sess in vague3_queue:
-                user_prompt = _build_distillation_prompt(sess, allowed_topics_str, 800, 1000, 6000)
+                user_prompt = _build_distillation_prompt(sess, allowed_topics_str, 800, 1000, 6000, db.format_sub_topics_for_prompt())
 
                 distilled = None
                 try:

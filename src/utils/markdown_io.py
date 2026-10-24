@@ -214,6 +214,19 @@ class ParsedConceptNote(BaseModel):
 _ABSTRACT_CALLOUT_RE = re.compile(r"(?m)^>\s*\[!abstract\][^\n]*\n?(?:>[^\n]*\n?)*")
 
 
+def taxonomy_frontmatter(sub_topic: Optional[str], entities: Optional[List[str]]) -> Dict[str, Any]:
+    """
+    Champs de frontmatter des niveaux 2 et 3 de la taxonomie (v0.6.0), omis lorsqu'ils sont vides
+    pour ne pas alourdir les fiches existantes (champs `extra` de ConceptFrontmatter).
+    """
+    fields: Dict[str, Any] = {}
+    if sub_topic:
+        fields["sub_topic"] = sub_topic
+    if entities:
+        fields["entities"] = list(entities)
+    return fields
+
+
 def strip_llm_callouts(markdown: str) -> str:
     """Retire les callouts [!abstract] qu'un LLM aurait écrits dans un corps (réservés à la télémétrie)."""
     return _ABSTRACT_CALLOUT_RE.sub("", markdown or "").strip()

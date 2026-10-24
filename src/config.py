@@ -114,6 +114,72 @@ def _keyword_matches(keyword: str, tokens: List[str]) -> bool:
         return any(t == kw or t.startswith(kw) for t in tokens)
     return kw in tokens
 
+
+# ==============================================================================
+# TAXONOMIE FRACTALE : NIVEAUX 2 (SOUS-DOMAINE) ET 3 (ENTITÉS) — v0.6.0
+# ==============================================================================
+
+SUB_TOPIC_FALLBACK = "Divers"
+_SUB_TOPIC_STOPWORDS = {"et", "de", "des", "du", "la", "le", "les", "and", "of", "the", "a", "en", "pour"}
+_GENERIC_ENTITIES = {"python", "code", "projet", "test", "tests", "fichier", "document", "page", "web", "app", "application"}
+
+
+def canonical_sub_topic(raw: Optional[str]) -> Optional[str]:
+    """
+    Forme canonique d'un sous-domaine : mots ASCII joints par « _ », majuscule initiale conservée
+    ou ajoutée (« rag & vector db » -> « Rag_Vector_Db », « RAG_et_VectorDB » inchangé), 4 mots max.
+    """
+    if not raw or not str(raw).strip():
+        return None
+    ascii_text = unicodedata.normalize("NFKD", str(raw)).encode("ascii", "ignore").decode("ascii")
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_text) if w][:4]
+    if not words:
+        return None
+    return "_".join(w if w[0].isupper() or w.lower() in _SUB_TOPIC_STOPWORDS else w[0].upper() + w[1:] for w in words)[:48]
+
+
+def _sub_topic_signature(name: str) -> set:
+    return {t for t in _topic_tokens(name) if t not in _SUB_TOPIC_STOPWORDS}
+
+
+def match_sub_topic(raw: Optional[str], existing: List[str], min_similarity: float = 0.5) -> Optional[str]:
+    """
+    Rattache un sous-domaine proposé à un sous-domaine existant du même pilier : égalité canonique,
+    sinon similarité de Jaccard des mots (mots entiers, accents ignorés) au moins égale à min_similarity.
+    """
+    candidate = canonical_sub_topic(raw)
+    if not candidate:
+        return None
+    by_fold = {_fold(e): e for e in existing}
+    if _fold(candidate) in by_fold:
+        return by_fold[_fold(candidate)]
+    sig = _sub_topic_signature(candidate)
+    best, best_score = None, 0.0
+    for name in existing:
+        other = _sub_topic_signature(name)
+        if not sig or not other:
+            continue
+        score = len(sig & other) / len(sig | other)
+        if score > best_score:
+            best, best_score = name, score
+    return best if best_score >= min_similarity else None
+
+
+def entity_key(name: str) -> str:
+    """Clé d'alias d'une entité : minuscules, sans accents ni ponctuation (« Lance-DB » == « lancedb »)."""
+    return re.sub(r"[^a-z0-9+#]", "", _fold(name or ""))
+
+
+def normalize_entity(raw: Optional[str]) -> Optional[str]:
+    """Nettoie une entité (outil, projet, concept précis) ; rejette le vide et les termes trop génériques."""
+    if not raw:
+        return None
+    name = re.sub(r"\s+", " ", str(raw)).strip().strip("`'\"[]#")[:60]
+    if len(entity_key(name)) < 2 or entity_key(name) in _GENERIC_ENTITIES:
+        return None
+    return name
+
+
 def normalize_to_macro_topic(raw_topic: str) -> str:
     """
     Normalise de façon déterministe n'importe quel tag hérité ou émergent
@@ -363,6 +429,11 @@ class Settings(BaseModel):
             "DRIVE_EXCLUDED_TOPICS",
             "Sante_et_Pharmacologie,Introspection_et_Neuroatypie,Admin_Finance_et_Droit",
         )
+    )
+
+    # --- Taxonomie fractale (v0.6.0) : sous-domaines par pilier ---
+    SUB_TOPIC_MAX_PER_MACRO: int = Field(
+        default_factory=lambda: int(os.getenv("SUB_TOPIC_MAX_PER_MACRO", "10"))
     )
 
     # --- Injecteur Hippocampe (v0.5.6, E1) : syntaxe pynput GlobalHotKeys ---

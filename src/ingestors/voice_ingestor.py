@@ -28,10 +28,11 @@ from pydantic import BaseModel, Field
 from src.config import AUTHORIZED_SEMANTIC_TOPICS, normalize_to_macro_topic, settings
 from src.database.db_manager import ChatMessageRecord, ChatSessionRecord, DBManager
 from src.llm.ollama_client import llm_client
-from src.llm.prompts import PROMPT_VOICE_MEMO_SYSTEM, PROMPT_VOICE_MEMO_USER
+from src.llm.prompts import PROMPT_VOICE_MEMO_SYSTEM, PROMPT_VOICE_MEMO_USER, build_sub_topic_rule
 from src.utils.markdown_io import (
     ConceptFrontmatter,
     ParsedConceptNote,
+    taxonomy_frontmatter,
     write_concept_file,
 )
 
@@ -47,6 +48,8 @@ class VoiceMemoSchema(BaseModel):
     tags: List[str] = Field(default_factory=list, description="2 à 5 tags en kebab-case.")
     summary_1_line: str = Field(description="Résumé dense en une phrase.")
     synthesized_markdown_body: str = Field(description="Corps Markdown structuré : idées, décisions, actions.")
+    sub_topic: Optional[str] = Field(default=None, description="Sous-domaine précis DANS le pilier (niveau 2), de préférence un existant.")
+    entities: List[str] = Field(default_factory=list, description="0 à 5 entités nommées précises (outils, projets, œuvres), nom canonique.")
 
 
 def _allowed_taxonomy_block() -> str:
@@ -137,9 +140,10 @@ class VoiceIngestor:
         transcription: str,
         audio_name: str,
         dt: datetime,
-    ) -> Tuple[str, str, str, str, List[str]]:
+    ) -> Tuple[str, str, str, str, List[str], Optional[str], List[str]]:
         """
-        Détermine le titre, le sujet, le résumé, le corps et les tags de la note (v0.5.3, B12).
+        Détermine le titre, le sujet, le résumé, le corps, les tags, le sous-domaine et les entités
+        bruts (v0.6.0) de la note (v0.5.3, B12).
         Distillation structurée par le 12B (VoiceMemoSchema) si Ollama répond ; sinon repli
         heuristique classé A_Trier (et non plus Dev_et_Architecture_Tech d'office).
         La transcription brute est toujours conservée en fin de corps.
@@ -156,6 +160,7 @@ class VoiceIngestor:
         summary_1_line = clean_text[:120].replace("\n", " ").strip()
         tags = ["vocal", "reflexion"]
         body = transcript_section
+        raw_sub, raw_entities = None, []
 
         if llm_client.is_alive() and len(clean_text) > 40:
             try:
@@ -164,7 +169,7 @@ class VoiceIngestor:
                         allowed_taxonomy=_allowed_taxonomy_block(),
                         date_str=date_str,
                         transcription=clean_text[:12000],
-                    ),
+                    ) + "\n" + build_sub_topic_rule(self.db.format_sub_topics_for_prompt()),
                     response_model=VoiceMemoSchema,
                     system=PROMPT_VOICE_MEMO_SYSTEM,
                     model=settings.MODEL_FAST_VISION,
@@ -177,10 +182,11 @@ class VoiceIngestor:
                 tags = ["vocal"] + [_slugify(t) for t in distilled.tags if t.strip()][:6]
                 synthesized = re.sub(r">\s*\[!abstract\][^\n]*\n(?:>[^\n]*\n?)*", "", distilled.synthesized_markdown_body).strip()
                 body = f"{synthesized}\n\n{transcript_section}" if synthesized else transcript_section
+                raw_sub, raw_entities = distilled.sub_topic, distilled.entities
             except Exception as llm_exc:
                 logger.warning("Distillation LLM du mémo vocal %s impossible (%s) : repli A_Trier.", audio_name, llm_exc)
 
-        return title, topic, summary_1_line, body, tags
+        return title, topic, summary_1_line, body, tags, raw_sub, raw_entities
 
     def process_file(self, audio_path: Path) -> Optional[Path]:
         """Traite un fichier audio unique de bout en bout."""
@@ -223,7 +229,8 @@ class VoiceIngestor:
         self.db.insert_chat_messages_batch([message_rec])
 
         # 3. Distillation en note conceptuelle
-        title, topic, summary_1_line, body, tags = self.distill_memo(transcription, audio_path.name, dt)
+        title, topic, summary_1_line, body, tags, raw_sub, raw_entities = self.distill_memo(transcription, audio_path.name, dt)
+        sub_topic, entities = self.db.resolve_taxonomy(topic, raw_sub, raw_entities, dt)
         slug = _slugify(title)
         concept_file = settings.CONCEPTS_DIR / f"{slug}.md"
 
@@ -240,6 +247,7 @@ class VoiceIngestor:
             origin=["voice_memo"],
             semantic_topic=topic,
             tags=tags,
+            **taxonomy_frontmatter(sub_topic, entities),
             session_id=session_id,
             created_at=date_str,
             updated_at=date_str,
@@ -274,6 +282,8 @@ class VoiceIngestor:
             notes_list=[concept_file.stem],
             summary=summary_1_line,
             distillation_status="success",
+            sub_topic=sub_topic,
+            entities=entities,
         )
 
         # 4. Archivage du fichier audio dans processed/

@@ -32,6 +32,21 @@ PROMPT_STRICT_TAXONOMY_RULE = """RÈGLE STRICTE DE TAXONOMIE À DEUX NIVEAUX :
 # Alias de compatibilité pour les modules existants
 PROMPT_DYNAMIC_TAXONOMY_RULE = PROMPT_STRICT_TAXONOMY_RULE
 
+# v0.6.0 : niveaux 2 (sous-domaine) et 3 (entités) de la taxonomie fractale, sous le pilier fermé
+PROMPT_SUB_TOPIC_RULE = """NIVEAUX 2 ET 3 DE LA TAXONOMIE FRACTALE :
+- `sub_topic` : sous-domaine précis À L'INTÉRIEUR du pilier choisi (1 à 3 mots, ex : "Agents_LLM", "Homelab_Docker").
+  Réutilise en priorité un sous-domaine existant du pilier listé ci-dessous ; n'en propose un nouveau que si aucun ne convient.
+- `entities` : 0 à 5 entités nommées précises (outils, bibliothèques, projets, œuvres, personnes publiques) sous leur nom canonique
+  (ex : "LanceDB", "Ollama", "Dark Souls III"). Jamais de termes génériques (« code », « projet », « python » seul).
+Sous-domaines existants par pilier :
+{sub_topics_block}
+"""
+
+
+def build_sub_topic_rule(sub_topics_block: str) -> str:
+    """Bloc de consignes niveaux 2/3, avec les sous-domaines déjà connus de chaque pilier."""
+    return PROMPT_SUB_TOPIC_RULE.format(sub_topics_block=sub_topics_block)
+
 
 # ==============================================================================
 # PROMPTS DE DISTILLATION ATOMIQUE (MODULE 1 - TAKEOUT INGESTOR v0.1.2)

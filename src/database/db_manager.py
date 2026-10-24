@@ -21,7 +21,15 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from pydantic import BaseModel, Field
 
-from src.config import normalize_to_macro_topic, settings
+from src.config import (
+    SUB_TOPIC_FALLBACK,
+    canonical_sub_topic,
+    entity_key,
+    match_sub_topic,
+    normalize_entity,
+    normalize_to_macro_topic,
+    settings,
+)
 
 
 # ==============================================================================
@@ -418,6 +426,45 @@ class DBManager:
             )
             conn.execute("PRAGMA user_version = 3;")
 
+        if version < 4:
+            # Taxonomie fractale à 3 niveaux (v0.6.0) : pilier (semantic_topic), sous-domaine, entités
+            for table in ("raw_activity", "chat_sessions", "historical_footprints"):
+                columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table});").fetchall()]
+                if "sub_topic" not in columns:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN sub_topic TEXT;")
+                if "entities_json" not in columns:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN entities_json TEXT;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_raw_sub_topic ON raw_activity(semantic_topic, sub_topic);")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sub_topics (
+                    macro_topic TEXT NOT NULL,
+                    sub_topic TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    merged_into TEXT,
+                    created_at DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    PRIMARY KEY (macro_topic, sub_topic)
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS entities (
+                    entity_key TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    macro_topic TEXT,
+                    sub_topic TEXT,
+                    mention_count INTEGER NOT NULL DEFAULT 0,
+                    first_seen DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL
+                );
+                """
+            )
+            conn.execute("PRAGMA user_version = 4;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -467,15 +514,23 @@ class DBManager:
         notes_list: List[str],
         summary: Optional[str] = None,
         distillation_status: str = "success",
+        sub_topic: Optional[str] = None,
+        entities: Optional[List[str]] = None,
     ) -> bool:
         """
         Met à jour les métadonnées de distillation post-LLM d'une session Gemini :
-        topics extraits, fiches conceptuelles générées, résumé et statut de distillation.
+        topics extraits, fiches conceptuelles générées, résumé et statut de distillation,
+        et depuis v0.6.0 le sous-domaine et les entités dominants.
         """
         topics_json = json.dumps(topics_list, ensure_ascii=False)
         notes_json = json.dumps(notes_list, ensure_ascii=False)
 
         with self.get_connection() as conn:
+            if sub_topic or entities:
+                conn.execute(
+                    "UPDATE chat_sessions SET sub_topic = COALESCE(?, sub_topic), entities_json = COALESCE(?, entities_json) WHERE session_id = ?;",
+                    (sub_topic, json.dumps(entities, ensure_ascii=False) if entities else None, session_id),
+                )
             if summary:
                 conn.execute(
                     """
@@ -876,12 +931,18 @@ class DBManager:
             )
             return [dict(row) for row in cursor.fetchall()]
 
-    def set_cluster_topic(self, cluster_id: str, topic: str) -> int:
-        """Attribue un semantic_topic à toutes les empreintes d'une rafale."""
+    def set_cluster_topic(
+        self,
+        cluster_id: str,
+        topic: str,
+        sub_topic: Optional[str] = None,
+        entities: Optional[List[str]] = None,
+    ) -> int:
+        """Attribue un semantic_topic (et depuis v0.6.0 sous-domaine/entités) à toutes les empreintes d'une rafale."""
         with self.get_connection() as conn:
             cur = conn.execute(
-                "UPDATE historical_footprints SET semantic_topic = ? WHERE cluster_id = ?;",
-                (topic, cluster_id),
+                "UPDATE historical_footprints SET semantic_topic = ?, sub_topic = ?, entities_json = ? WHERE cluster_id = ?;",
+                (topic, sub_topic, json.dumps(entities, ensure_ascii=False) if entities else None, cluster_id),
             )
             return cur.rowcount
 
@@ -916,19 +977,152 @@ class DBManager:
             )
             return {str(row[0]) for row in cursor.fetchall()}
 
-    def mark_raw_activities_processed(self, updates: List[Tuple[int, str, str]]) -> int:
-        """Met à jour le semantic_topic, le cognitive_mode et processed=1 pour un lot d'activités."""
+    def mark_raw_activities_processed(self, updates: List[Tuple[Any, ...]]) -> int:
+        """
+        Met à jour semantic_topic, cognitive_mode et processed=1 pour un lot d'activités.
+        Tuples (id, topic, mode) ou, depuis v0.6.0, (id, topic, mode, sub_topic, entities).
+        """
         if not updates:
             return 0
         sql = """
             UPDATE raw_activity
-            SET semantic_topic = ?, cognitive_mode = ?, processed = 1
+            SET semantic_topic = ?, cognitive_mode = ?, sub_topic = ?, entities_json = ?, processed = 1
             WHERE id = ?;
         """
-        payload = [(topic, mode, row_id) for row_id, topic, mode in updates]
+        payload = []
+        for upd in updates:
+            row_id, topic, mode = upd[0], upd[1], upd[2]
+            sub = upd[3] if len(upd) > 3 else None
+            ents = upd[4] if len(upd) > 4 else None
+            payload.append((topic, mode, sub, json.dumps(ents, ensure_ascii=False) if ents else None, row_id))
         with self.get_connection() as conn:
             conn.executemany(sql, payload)
         return len(updates)
+
+    # ==========================================================================
+    # TAXONOMIE FRACTALE : SOUS-DOMAINES & ENTITÉS (v0.6.0)
+    # ==========================================================================
+
+    def get_sub_topics(self, macro_topic: Optional[str] = None, active_only: bool = True) -> List[Dict[str, Any]]:
+        """Sous-domaines enregistrés, par pilier (macro_topic) si précisé."""
+        clauses, params = [], []
+        if macro_topic:
+            clauses.append("macro_topic = ?")
+            params.append(macro_topic)
+        if active_only:
+            clauses.append("status = 'active'")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.get_connection() as conn:
+            rows = conn.execute(f"SELECT * FROM sub_topics {where} ORDER BY macro_topic, sub_topic;", params).fetchall()
+            return [dict(r) for r in rows]
+
+    def resolve_sub_topic(self, macro_topic: str, raw_sub_topic: Optional[str], seen_at: Optional[datetime] = None) -> Optional[str]:
+        """
+        Sous-domaine retenu pour un pilier : rattachement à un existant (mots entiers, Jaccard),
+        sinon création tant que le pilier compte moins de SUB_TOPIC_MAX_PER_MACRO sous-domaines,
+        sinon le plus proche, à défaut « Divers ». Un sous-domaine fusionné renvoie sa cible.
+        """
+        if not raw_sub_topic or not macro_topic or macro_topic == "A_Trier":
+            return None
+        ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            merged = conn.execute(
+                "SELECT merged_into FROM sub_topics WHERE macro_topic = ? AND sub_topic = ? AND status = 'merged';",
+                (macro_topic, canonical_sub_topic(raw_sub_topic)),
+            ).fetchone()
+            if merged and merged[0]:
+                raw_sub_topic = merged[0]
+            existing = [r[0] for r in conn.execute(
+                "SELECT sub_topic FROM sub_topics WHERE macro_topic = ? AND status = 'active';", (macro_topic,)
+            ).fetchall()]
+            chosen = match_sub_topic(raw_sub_topic, existing)
+            if chosen is None:
+                real = [e for e in existing if e != SUB_TOPIC_FALLBACK]
+                if len(real) < settings.SUB_TOPIC_MAX_PER_MACRO:
+                    chosen = canonical_sub_topic(raw_sub_topic)
+                else:
+                    chosen = match_sub_topic(raw_sub_topic, existing, min_similarity=0.01) or SUB_TOPIC_FALLBACK
+            if not chosen:
+                return None
+            conn.execute(
+                """
+                INSERT INTO sub_topics (macro_topic, sub_topic, created_at, last_seen) VALUES (?, ?, ?, ?)
+                ON CONFLICT(macro_topic, sub_topic) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen);
+                """,
+                (macro_topic, chosen, ts, ts),
+            )
+            return chosen
+
+    def register_entities(
+        self,
+        raw_entities: Optional[List[str]],
+        macro_topic: Optional[str] = None,
+        sub_topic: Optional[str] = None,
+        seen_at: Optional[datetime] = None,
+        max_entities: int = 8,
+    ) -> List[str]:
+        """
+        Enregistre les entités (outils, projets, concepts précis) et retourne leurs noms canoniques :
+        deux graphies d'une même entité (« LanceDB », « lance-db ») partagent une clé et un nom.
+        """
+        if not raw_entities:
+            return []
+        ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        result: List[str] = []
+        with self.get_connection() as conn:
+            for raw in raw_entities:
+                name = normalize_entity(raw)
+                if not name:
+                    continue
+                key = entity_key(name)
+                row = conn.execute("SELECT name, aliases_json FROM entities WHERE entity_key = ?;", (key,)).fetchone()
+                if row:
+                    canonical = row[0]
+                    aliases = set(json.loads(row[1] or "[]"))
+                    if name != canonical:
+                        aliases.add(name)
+                    conn.execute(
+                        """
+                        UPDATE entities SET mention_count = mention_count + 1, last_seen = MAX(last_seen, ?),
+                            aliases_json = ?, macro_topic = COALESCE(?, macro_topic), sub_topic = COALESCE(?, sub_topic)
+                        WHERE entity_key = ?;
+                        """,
+                        (ts, json.dumps(sorted(aliases), ensure_ascii=False), macro_topic, sub_topic, key),
+                    )
+                else:
+                    canonical = name
+                    conn.execute(
+                        """
+                        INSERT INTO entities (entity_key, name, macro_topic, sub_topic, mention_count, first_seen, last_seen)
+                        VALUES (?, ?, ?, ?, 1, ?, ?);
+                        """,
+                        (key, canonical, macro_topic, sub_topic, ts, ts),
+                    )
+                if canonical not in result:
+                    result.append(canonical)
+                if len(result) >= max_entities:
+                    break
+        return result
+
+    def resolve_taxonomy(
+        self,
+        macro_topic: str,
+        raw_sub_topic: Optional[str],
+        raw_entities: Optional[List[str]],
+        seen_at: Optional[datetime] = None,
+    ) -> Tuple[Optional[str], List[str]]:
+        """Niveaux 2 et 3 d'un élément classé : (sous-domaine retenu, entités canoniques)."""
+        sub = self.resolve_sub_topic(macro_topic, raw_sub_topic, seen_at)
+        return sub, self.register_entities(raw_entities, macro_topic, sub, seen_at)
+
+    def format_sub_topics_for_prompt(self) -> str:
+        """Liste compacte des sous-domaines actifs par pilier, injectée dans les prompts de classification."""
+        grouped: Dict[str, List[str]] = {}
+        for row in self.get_sub_topics():
+            grouped.setdefault(row["macro_topic"], []).append(row["sub_topic"])
+        if not grouped:
+            return "(aucun sous-domaine encore défini : propose-en un court et réutilisable)"
+        return "\n".join(f"- {macro} : {', '.join(subs)}" for macro, subs in sorted(grouped.items()))
 
     def get_unprocessed_activities_with_screenshots(self, limit: int = 100) -> List[Dict[str, Any]]:
         """Récupère les activités non traitées possédant une capture d'écran sauvegardée."""
