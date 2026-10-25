@@ -5,6 +5,7 @@ des KPIs journaliers et du diagnostic circadien, pour que les trois interfaces a
 mêmes chiffres.
 
 v0.6.2 : hiérarchie multi-échelle, matrice Consommation vs Cristallisation et cycles d'obsession.
+v0.8.1 : rythmes sociaux (cartes horaires, phases, corrélation avec la production).
 """
 
 from __future__ import annotations
@@ -577,3 +578,135 @@ def detect_obsession_cycles(
         name: {d.isoformat(): round(float(v), 1) for d, v in s.items()} for name, s in current_series.items() if name in keep
     }
     return report
+
+
+# ==============================================================================
+# RYTHMES SOCIAUX (v0.8.1)
+# ==============================================================================
+
+WEEKDAYS_FR = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
+SOCIAL_BURST_FACTOR = 2.0         # « burst social » : au moins 2 fois le volume habituel
+SOCIAL_HERMIT_FACTOR = 0.25       # « ermite » : au plus le quart du volume habituel
+SOCIAL_PHASE_MIN_DAYS = 3         # une phase dure au moins 3 jours
+CORRELATION_MIN_DAYS = 7
+CORRELATION_THRESHOLD = 0.3
+
+
+def build_weekly_heatmaps(hourly_social: Iterable[Dict[str, Any]], hourly_production: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Matrices 7 × 24 : messages (envoyés + reçus) et minutes de production, par jour de semaine et heure."""
+    social = [[0 for _ in range(24)] for _ in range(7)]
+    production = [[0.0 for _ in range(24)] for _ in range(7)]
+    for r in hourly_social:
+        wd = date.fromisoformat(str(r["day"])[:10]).weekday()
+        social[wd][int(r["hour"])] += int(r.get("sent") or 0) + int(r.get("received") or 0)
+    for r in hourly_production:
+        wd = date.fromisoformat(str(r["day"])[:10]).weekday()
+        production[wd][int(r["hour"])] += float(r.get("minutes") or 0)
+    return {"days": WEEKDAYS_FR, "hours": list(range(24)), "social": social,
+            "production": [[round(v, 1) for v in row] for row in production]}
+
+
+def daily_social_series(hourly_social: Iterable[Dict[str, Any]], production_by_day: Dict[str, float]) -> List[Dict[str, Any]]:
+    """Série quotidienne continue (jours sans message compris) : envoyés, reçus, production."""
+    per_day: Dict[str, Dict[str, int]] = {}
+    for r in hourly_social:
+        d = per_day.setdefault(str(r["day"])[:10], {"sent": 0, "received": 0})
+        d["sent"] += int(r.get("sent") or 0)
+        d["received"] += int(r.get("received") or 0)
+    if not per_day:
+        return []
+    start, end = date.fromisoformat(min(per_day)), date.fromisoformat(max(per_day))
+    series = []
+    day = start
+    while day <= end:
+        key = day.isoformat()
+        values = per_day.get(key, {"sent": 0, "received": 0})
+        series.append({"day": key, **values, "production_min": round(production_by_day.get(key, 0.0), 1)})
+        day += timedelta(days=1)
+    return series
+
+
+def detect_social_phases(series: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Phases « burst social » et « ermite » : volume du jour (envoyés + reçus) comparé au volume médian
+    de la période (au moins 2 fois, au plus le quart), sur au moins 3 jours consécutifs. Chaque jour
+    de la série reçoit aussi son étiquette (`phase`).
+    """
+    if not series:
+        return []
+    volumes = [s["sent"] + s["received"] for s in series]
+    baseline = sorted(volumes)[len(volumes) // 2]
+    labels = []
+    for value in volumes:
+        if baseline > 0 and value >= SOCIAL_BURST_FACTOR * baseline:
+            labels.append("burst")
+        elif value <= SOCIAL_HERMIT_FACTOR * baseline:
+            labels.append("ermite")
+        else:
+            labels.append("normal")
+    phases: List[Dict[str, Any]] = []
+    i = 0
+    while i < len(labels):
+        j = i
+        while j + 1 < len(labels) and labels[j + 1] == labels[i]:
+            j += 1
+        if labels[i] != "normal" and j - i + 1 >= SOCIAL_PHASE_MIN_DAYS:
+            phases.append({"phase": labels[i], "start": series[i]["day"], "end": series[j]["day"], "days": j - i + 1,
+                           "avg_messages": round(sum(volumes[i:j + 1]) / (j - i + 1), 1)})
+            for k in range(i, j + 1):
+                series[k]["phase"] = labels[i]
+        i = j + 1
+    for s in series:
+        s.setdefault("phase", "normal")
+    return phases
+
+
+def _pearson(xs: List[float], ys: List[float]) -> Optional[float]:
+    n = len(xs)
+    if n < 2:
+        return None
+    mx, my = sum(xs) / n, sum(ys) / n
+    sx = sum((x - mx) ** 2 for x in xs) ** 0.5
+    sy = sum((y - my) ** 2 for y in ys) ** 0.5
+    if sx == 0 or sy == 0:
+        return None
+    return round(sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy), 3)
+
+
+def social_production_correlation(series: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Pics sociaux face à la production du jour (et du lendemain), sur les jours ayant de la production
+    mesurée. Indice : corrélation de Pearson ; « procrastination » si elle est franchement négative
+    (les jours très sociaux sont peu productifs), « validation » si elle est franchement positive
+    (la sociabilité accompagne les jours productifs), « indépendant » sinon.
+    """
+    measured = [s for s in series if s.get("production_min", 0) > 0]
+    result: Dict[str, Any] = {"days": len(measured), "same_day_r": None, "next_day_r": None, "verdict": "données insuffisantes",
+                              "peak_days_production_min": None, "other_days_production_min": None}
+    if len(measured) < CORRELATION_MIN_DAYS:
+        return result
+    social = [float(s["sent"] + s["received"]) for s in measured]
+    prod = [float(s["production_min"]) for s in measured]
+    result["same_day_r"] = _pearson(social, prod)
+    by_day = {s["day"]: s for s in series}
+    pairs = [(float(s["sent"] + s["received"]), float(by_day[(date.fromisoformat(s["day"]) + timedelta(days=1)).isoformat()]["production_min"]))
+             for s in series if (date.fromisoformat(s["day"]) + timedelta(days=1)).isoformat() in by_day]
+    if len(pairs) >= CORRELATION_MIN_DAYS:
+        result["next_day_r"] = _pearson([p[0] for p in pairs], [p[1] for p in pairs])
+    threshold = sorted(social)[int(len(social) * 0.8)]
+    peaks = [p for s, p in zip(social, prod) if s >= threshold and s > 0]
+    others = [p for s, p in zip(social, prod) if not (s >= threshold and s > 0)]
+    if peaks:
+        result["peak_days_production_min"] = round(sum(peaks) / len(peaks), 1)
+    if others:
+        result["other_days_production_min"] = round(sum(others) / len(others), 1)
+    r = result["same_day_r"]
+    if r is None:
+        result["verdict"] = "indépendant"
+    elif r <= -CORRELATION_THRESHOLD:
+        result["verdict"] = "procrastination"
+    elif r >= CORRELATION_THRESHOLD:
+        result["verdict"] = "validation"
+    else:
+        result["verdict"] = "indépendant"
+    return result

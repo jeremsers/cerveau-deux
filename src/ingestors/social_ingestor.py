@@ -88,6 +88,11 @@ def ingest_social(
                 stats["removed_conversations"] += 1
                 db.delete_social_conversation(conv["source"], conv["conversation_id"])
 
+    # Statistiques et rythmes (v0.8.1) : recalcul incrémental des jours et conversations touchés
+    from src.consolidators.social_stats import refresh_social_stats
+
+    refresh_social_stats(db, full=stats["removed_conversations"] > 0)
+
     logger.info(
         "Logs sociaux : %d message(s) Discord, %d Messenger lus (%d nouveaux, %d à vous), %d exclus, %d secret(s) écartés.",
         stats["discord"], stats["messenger"], stats["new"], stats["mine"], stats["excluded"], stats["secrets_dropped"],

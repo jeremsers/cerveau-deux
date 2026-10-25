@@ -306,6 +306,9 @@ function loadViewData(viewName) {
     case "scales":
       loadScalesView();
       break;
+    case "social":
+      loadSocialView();
+      break;
   }
 }
 
@@ -1104,6 +1107,109 @@ function renderScalesObsessions(data) {
 }
 
 // =============================================================================
+// VUE 8 : RYTHMES SOCIAUX (v0.8.1)
+// =============================================================================
+
+const SOCIAL_VERDICTS = {
+  procrastination: "Procrastination",
+  validation: "Validation",
+  "indépendant": "Indépendant",
+  "données insuffisantes": "Données insuffisantes",
+};
+
+function formatMinutes(value) {
+  if (value == null) return "—";
+  return value >= 60 ? `${Math.floor(value / 60)} h ${String(Math.round(value % 60)).padStart(2, "0")}` : `${Math.round(value)} min`;
+}
+
+async function loadSocialView() {
+  const days = document.getElementById("social-period")?.value || "";
+  try {
+    const data = await apiGet(`/api/social/overview${days ? `?days=${encodeURIComponent(days)}` : ""}`);
+    renderSocialView(data);
+  } catch (err) {
+    showToast("Échec chargement des rythmes sociaux", "error");
+  }
+}
+
+function renderSocialHeatmap(containerId, matrix, days, colorscale) {
+  const layout = {
+    template: "plotly_dark",
+    paper_bgcolor: "transparent",
+    plot_bgcolor: "transparent",
+    margin: { l: 80, r: 20, t: 10, b: 30 },
+    height: 270,
+  };
+  const trace = { type: "heatmap", z: matrix, x: [...Array(24).keys()].map((h) => `${h}h`), y: days, colorscale };
+  Plotly.newPlot(containerId, [trace], layout, { responsive: true, displayModeBar: false });
+}
+
+function renderSocialView(data) {
+  const totals = data.totals || {};
+  document.getElementById("social-kpi-sent").innerText = (totals.sent || 0).toLocaleString("fr-FR");
+  document.getElementById("social-kpi-received").innerText = (totals.received || 0).toLocaleString("fr-FR");
+  document.getElementById("social-kpi-conversations").innerText = (totals.conversations || 0).toLocaleString("fr-FR");
+  const corr = data.correlation || {};
+  document.getElementById("social-kpi-verdict").innerText = SOCIAL_VERDICTS[corr.verdict] || corr.verdict || "—";
+  document.getElementById("social-kpi-verdict-detail").innerText = corr.same_day_r != null
+    ? `r = ${corr.same_day_r} le jour même, ${corr.next_day_r ?? "—"} le lendemain · production les jours de pic : ${formatMinutes(corr.peak_days_production_min)} contre ${formatMinutes(corr.other_days_production_min)}`
+    : `${corr.days || 0} jour(s) avec production mesurée (7 requis)`;
+
+  const hm = data.heatmaps || {};
+  renderSocialHeatmap("social-heatmap", hm.social || [], hm.days || [], "Viridis");
+  renderSocialHeatmap("social-production-heatmap", hm.production || [], hm.days || [], "Cividis");
+
+  const daily = data.daily || [];
+  const container = document.getElementById("social-daily-chart");
+  if (daily.length === 0) {
+    container.innerHTML = `<p class="text-xs text-slate-500 p-4">Aucun message importé (python run_exocortex.py --ingest-social).</p>`;
+  } else {
+    const x = daily.map((d) => d.day);
+    const phaseColors = { burst: "rgba(244,63,94,0.12)", ermite: "rgba(56,189,248,0.10)" };
+    const shapes = (data.phases || []).map((p) => ({
+      type: "rect", xref: "x", yref: "paper", x0: p.start, x1: p.end, y0: 0, y1: 1,
+      fillcolor: phaseColors[p.phase] || "rgba(0,0,0,0)", line: { width: 0 },
+    }));
+    const traces = [
+      { type: "bar", name: "Envoyés", x, y: daily.map((d) => d.sent), marker: { color: "#38bdf8" } },
+      { type: "bar", name: "Reçus", x, y: daily.map((d) => d.received), marker: { color: "#8b5cf6" } },
+      { type: "scatter", mode: "lines", name: "Production (min)", x, y: daily.map((d) => d.production_min), yaxis: "y2", line: { color: "#10b981", width: 2 } },
+    ];
+    const layout = {
+      template: "plotly_dark", paper_bgcolor: "transparent", plot_bgcolor: "transparent", barmode: "stack",
+      margin: { l: 50, r: 50, t: 10, b: 40 }, height: 300, shapes,
+      yaxis: { title: "messages", gridcolor: "#1f293d" },
+      yaxis2: { title: "min", overlaying: "y", side: "right", showgrid: false, rangemode: "tozero" },
+      legend: { orientation: "h", y: -0.2 },
+    };
+    Plotly.newPlot("social-daily-chart", traces, layout, { responsive: true, displayModeBar: false });
+  }
+  const phases = document.getElementById("social-phases-list");
+  phases.innerHTML = (data.phases || []).map((p) =>
+    `<div><span class="${p.phase === "burst" ? "text-rose-400" : "text-sky-400"} font-semibold">${p.phase === "burst" ? "Burst social" : "Ermite"}</span>
+     du ${esc(p.start)} au ${esc(p.end)} (${esc(p.days)} jours, ${esc(p.avg_messages)} messages/jour)</div>`).join("")
+    || `<div class="text-slate-500">Aucune phase marquée sur la période.</div>`;
+
+  const outbound = new Set(data.outbound_only_sources || []);
+  const tbody = document.getElementById("social-conversations-tbody");
+  tbody.innerHTML = (data.conversations || []).map((c) => {
+    const onlyMine = outbound.has(c.source);
+    const total = c.messages_mine + c.messages_theirs;
+    const share = onlyMine ? "—" : `${Math.round((c.messages_mine / Math.max(1, total)) * 100)} %`;
+    return `<tr class="border-b border-cyber-800">
+      <td class="py-1.5 px-3">${esc(c.conversation_name || c.conversation_id)} <span class="text-slate-500">(${esc(c.conversation_type)})</span></td>
+      <td class="py-1.5 px-3">${esc(c.source)}${onlyMine ? ' <span class="text-slate-500">· sortant</span>' : ""}</td>
+      <td class="py-1.5 px-3">${esc(c.messages_mine)}</td>
+      <td class="py-1.5 px-3">${onlyMine ? "—" : esc(c.messages_theirs)}</td>
+      <td class="py-1.5 px-3">${share}</td>
+      <td class="py-1.5 px-3">${onlyMine ? "—" : `${esc(c.initiations_mine)} / ${esc(c.initiations_theirs)}`}</td>
+      <td class="py-1.5 px-3">${onlyMine ? "—" : `${formatMinutes(c.avg_reply_min_mine)} / ${formatMinutes(c.avg_reply_min_theirs)}`}</td>
+      <td class="py-1.5 px-3 font-mono">${esc((c.last_ts || "").slice(0, 10))}</td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="8" class="py-3 px-3 text-slate-500">Aucune conversation importée.</td></tr>`;
+}
+
+// =============================================================================
 // VUE 5 : EXPLORATEUR ÉPISTÉMIQUE (CHATS & EMPREINTES)
 // =============================================================================
 
@@ -1649,6 +1755,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadScalesMatrix();
   });
   document.getElementById("scales-obsession-level")?.addEventListener("change", loadScalesObsessions);
+  document.getElementById("social-period")?.addEventListener("change", loadSocialView);
 
   // 4. Événements Vue 1 : Chronologie
   document.getElementById("timeline-date-select")?.addEventListener("change", (e) => {

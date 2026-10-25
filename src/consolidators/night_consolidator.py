@@ -1137,6 +1137,14 @@ class NightConsolidator:
         except Exception as web_exc:
             logger.warning("Avertissement rattachement des captures navigateur : %s", web_exc)
 
+        # Statistiques sociales (v0.8.1, CPU) : agrégats des messages importés depuis le dernier calcul
+        try:
+            from src.consolidators.social_stats import refresh_social_stats
+
+            refresh_social_stats(self.db)
+        except Exception as social_exc:
+            logger.warning("Avertissement statistiques sociales : %s", social_exc)
+
         # Passe « Lectures » (v0.7.1) : pages lues digérées en fiches 04_Sources/Web, section `lectures` des journaux
         try:
             from src.consolidators.reading_digest import run_reading_pass

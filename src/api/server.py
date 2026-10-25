@@ -61,6 +61,10 @@ from src.utils.cognitive_metrics import (
     detect_obsession_cycles,
     diagnose_circadian,
     intensity_rows_by_level,
+    build_weekly_heatmaps,
+    daily_social_series,
+    detect_social_phases,
+    social_production_correlation,
 )
 from src.utils.local_auth import TOKEN_HEADER, get_local_token, token_matches
 from src.utils.path_safety import UnsafePathError, resolve_within
@@ -415,6 +419,37 @@ def get_telemetry_obsessions(level: str = Query("sub_topic", pattern="^(sub_topi
     db = _get_read_db()
     rows = intensity_rows_by_level(db.fetch_daily_intensity_rows(), level, db.entity_alias_map())
     return detect_obsession_cycles(rows, level=level).model_dump()
+
+
+@app.get("/api/social/overview")
+def get_social_overview(days: Optional[int] = Query(90, ge=1, le=3650)) -> Dict[str, Any]:
+    """
+    Rythmes sociaux (v0.8.1) : cartes horaires social vs production, série quotidienne et phases
+    (burst social / ermite), corrélation avec la production, statistiques par conversation.
+    """
+    db = _get_read_db()
+    start = _period_start(days)
+    hourly = db.get_social_hourly_stats(start)
+    series = daily_social_series(hourly, db.get_daily_production_minutes(start))
+    phases = detect_social_phases(series)
+    conversations = db.get_social_conversation_stats()
+    if start:
+        conversations = [c for c in conversations if (c.get("last_ts") or "") >= start]
+    return {
+        "days": days,
+        "heatmaps": build_weekly_heatmaps(hourly, db.get_production_by_hour(start)),
+        "daily": series,
+        "phases": phases,
+        "correlation": social_production_correlation(series),
+        "conversations": conversations[:50],
+        "totals": {
+            "sent": sum(s["sent"] for s in series),
+            "received": sum(s["received"] for s in series),
+            "conversations": len(conversations),
+        },
+        # Le paquet Discord ne contient que vos messages : pas de « reçus » ni de ratio côté Discord
+        "outbound_only_sources": ["discord"],
+    }
 
 
 @app.get("/api/telemetry/archaeology")

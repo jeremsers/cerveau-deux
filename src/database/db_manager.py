@@ -642,6 +642,45 @@ class DBManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_social_conv ON social_raw_messages(source, conversation_id, timestamp);")
             conn.execute("PRAGMA user_version = 9;")
 
+        if version < 10:
+            # Statistiques sociales agrégées (v0.8.1), recalculées par incrément
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS social_hourly_stats (
+                    day TEXT NOT NULL,
+                    hour INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    sent INTEGER NOT NULL DEFAULT 0,
+                    received INTEGER NOT NULL DEFAULT 0,
+                    chars_sent INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (day, hour, source)
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS social_conversation_stats (
+                    source TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    conversation_name TEXT,
+                    conversation_type TEXT,
+                    messages_mine INTEGER NOT NULL DEFAULT 0,
+                    messages_theirs INTEGER NOT NULL DEFAULT 0,
+                    chars_mine INTEGER NOT NULL DEFAULT 0,
+                    chars_theirs INTEGER NOT NULL DEFAULT 0,
+                    initiations_mine INTEGER NOT NULL DEFAULT 0,
+                    initiations_theirs INTEGER NOT NULL DEFAULT 0,
+                    avg_reply_min_mine REAL,
+                    avg_reply_min_theirs REAL,
+                    first_ts DATETIME,
+                    last_ts DATETIME,
+                    active_days INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (source, conversation_id)
+                );
+                """
+            )
+            conn.execute("PRAGMA user_version = 10;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -2075,6 +2114,90 @@ class DBManager:
             return [dict(r) for r in cur.fetchall()]
 
     # ==========================================================================
+    # STATISTIQUES SOCIALES (v0.8.1)
+    # ==========================================================================
+
+    def get_social_changes_since(self, after_id: Optional[int]) -> Tuple[List[str], List[Tuple[str, str]]]:
+        """Jours et conversations touchés par les messages insérés après l'identifiant `after_id` (tout si None)."""
+        clause, params = ("WHERE id > ?", [after_id]) if after_id else ("", [])
+        with self.get_connection() as conn:
+            days = [r[0] for r in conn.execute(f"SELECT DISTINCT DATE(timestamp) FROM social_raw_messages {clause};", params).fetchall()]
+            convs = [(r[0], r[1]) for r in conn.execute(
+                f"SELECT DISTINCT source, conversation_id FROM social_raw_messages {clause};", params
+            ).fetchall()]
+            return sorted(d for d in days if d), convs
+
+    def get_social_max_id(self) -> Optional[int]:
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT MAX(id) FROM social_raw_messages;").fetchone()
+            return int(row[0]) if row and row[0] else None
+
+    def replace_social_hourly_stats(self, days: List[str]) -> int:
+        """Recalcule les agrégats horaires des jours donnés à partir des messages bruts."""
+        if not days:
+            return 0
+        with self.get_connection() as conn:
+            for chunk in range(0, len(days), 500):
+                part = days[chunk:chunk + 500]
+                marks = ",".join("?" * len(part))
+                conn.execute(f"DELETE FROM social_hourly_stats WHERE day IN ({marks});", part)
+                conn.execute(
+                    f"""
+                    INSERT INTO social_hourly_stats (day, hour, source, sent, received, chars_sent)
+                    SELECT DATE(timestamp), CAST(STRFTIME('%H', timestamp) AS INTEGER), source,
+                           SUM(is_me), SUM(1 - is_me), SUM(CASE WHEN is_me = 1 THEN char_count ELSE 0 END)
+                    FROM social_raw_messages WHERE DATE(timestamp) IN ({marks})
+                    GROUP BY DATE(timestamp), STRFTIME('%H', timestamp), source;
+                    """,
+                    part,
+                )
+        return len(days)
+
+    def upsert_social_conversation_stats(self, row: Dict[str, Any]) -> None:
+        cols = list(row)
+        with self.get_connection() as conn:
+            conn.execute(
+                f"INSERT OR REPLACE INTO social_conversation_stats ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))});",
+                [row[c] for c in cols],
+            )
+
+    def get_social_hourly_stats(self, start: Optional[str] = None) -> List[Dict[str, Any]]:
+        clause, params = ("WHERE day >= ?", [start[:10]]) if start else ("", [])
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(f"SELECT * FROM social_hourly_stats {clause} ORDER BY day, hour;", params).fetchall()]
+
+    def get_social_conversation_stats(self) -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM social_conversation_stats ORDER BY messages_mine + messages_theirs DESC;"
+            ).fetchall()]
+
+    def get_production_by_hour(self, start: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Minutes de production active (raw_activity) par jour et par heure."""
+        clause, params = (" AND timestamp_start >= ?", [start]) if start else ("", [])
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                f"""
+                SELECT DATE(timestamp_start) AS day, CAST(STRFTIME('%H', timestamp_start) AS INTEGER) AS hour,
+                       SUM(duration_sec) / 60.0 AS minutes
+                FROM raw_activity WHERE cognitive_mode = 'production' AND active_input = 1{clause}
+                GROUP BY day, hour;
+                """,
+                params,
+            ).fetchall()]
+
+    def get_daily_production_minutes(self, start: Optional[str] = None) -> Dict[str, float]:
+        """Production active par jour : daily_metrics si consolidé, sinon somme des activités."""
+        out: Dict[str, float] = {}
+        for row in self.get_production_by_hour(start):
+            out[row["day"]] = out.get(row["day"], 0.0) + float(row["minutes"] or 0)
+        clause, params = ("WHERE date >= ?", [start[:10]]) if start else ("", [])
+        with self.get_connection() as conn:
+            for d, sec in conn.execute(f"SELECT date, active_production_sec FROM daily_metrics {clause};", params).fetchall():
+                out[str(d)[:10]] = float(sec or 0) / 60.0
+        return out
+
+    # ==========================================================================
     # LOGS SOCIAUX BRUTS (v0.8.0)
     # ==========================================================================
 
@@ -2122,8 +2245,11 @@ class DBManager:
             ).fetchall()]
 
     def delete_social_conversation(self, source: str, conversation_id: str) -> int:
-        """Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS)."""
+        """Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS) et ses statistiques."""
         with self.get_connection() as conn:
+            conn.execute(
+                "DELETE FROM social_conversation_stats WHERE source = ? AND conversation_id = ?;", (source, conversation_id)
+            )
             return conn.execute(
                 "DELETE FROM social_raw_messages WHERE source = ? AND conversation_id = ?;", (source, conversation_id)
             ).rowcount

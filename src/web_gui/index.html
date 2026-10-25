@@ -29,7 +29,7 @@
       <div>
         <div class="flex items-center gap-2">
           <span class="font-bold tracking-wider text-sm text-slate-100">EXOCORTEX</span>
-          <span class="text-xs px-2 py-0.5 rounded bg-cyber-cyan/10 text-cyber-cyan font-mono border border-cyber-cyan/30">v0.8.0 SOTA</span>
+          <span class="text-xs px-2 py-0.5 rounded bg-cyber-cyan/10 text-cyber-cyan font-mono border border-cyber-cyan/30">v0.8.1 SOTA</span>
         </div>
         <p class="text-[11px] text-slate-400 font-mono tracking-tight">Command Center Cognitif & Télémétrie</p>
       </div>
@@ -110,6 +110,10 @@
       <button data-view="scales" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-2 text-slate-400 hover:text-slate-200 hover:bg-cyber-800">
         <span>🔭</span>
         <span>7. Échelles & Cycles</span>
+      </button>
+      <button data-view="social" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-2 text-slate-400 hover:text-slate-200 hover:bg-cyber-800">
+        <span>🗣️</span>
+        <span>8. Social</span>
       </button>
     </div>
   </nav>
@@ -572,6 +576,75 @@
               </tr>
             </thead>
             <tbody id="scales-obsession-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- --------------------------------------------------------------------- -->
+    <!-- VUE 8 : RYTHMES SOCIAUX (v0.8.1)                                       -->
+    <!-- --------------------------------------------------------------------- -->
+    <section id="view-social" class="view-panel hidden space-y-6">
+      <div class="cyber-card p-4 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="text-lg font-bold text-slate-100 flex items-center gap-2">
+            <span>🗣️</span>
+            <span>Rythmes sociaux</span>
+          </h2>
+          <p class="text-xs text-slate-400">Messageries (Discord, Messenger) face à vos heures de production. Discord : vos messages seulement (le paquet officiel ne contient pas ceux des autres).</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <label for="social-period" class="text-xs text-slate-400">Période</label>
+          <select id="social-period" class="bg-cyber-900 border border-cyber-700 text-slate-200 text-xs rounded-lg px-3 py-1.5 focus:border-cyber-cyan outline-none">
+            <option value="30">30 jours</option>
+            <option value="90" selected>90 jours</option>
+            <option value="365">1 an</option>
+            <option value="">Tout l'historique</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div class="cyber-card p-4"><div class="text-xs text-slate-400">Messages envoyés</div><div id="social-kpi-sent" class="text-2xl font-black text-slate-100">--</div></div>
+        <div class="cyber-card p-4"><div class="text-xs text-slate-400">Messages reçus (Messenger)</div><div id="social-kpi-received" class="text-2xl font-black text-slate-100">--</div></div>
+        <div class="cyber-card p-4"><div class="text-xs text-slate-400">Conversations actives</div><div id="social-kpi-conversations" class="text-2xl font-black text-slate-100">--</div></div>
+        <div class="cyber-card p-4"><div class="text-xs text-slate-400">Social ↔ production</div><div id="social-kpi-verdict" class="text-lg font-black text-cyber-cyan">--</div><div id="social-kpi-verdict-detail" class="text-[11px] text-slate-500"></div></div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="cyber-card p-4 space-y-2">
+          <h3 class="text-sm font-semibold text-slate-200">Messages par jour et par heure</h3>
+          <div id="social-heatmap" class="w-full h-72 rounded-lg overflow-hidden"></div>
+        </div>
+        <div class="cyber-card p-4 space-y-2">
+          <h3 class="text-sm font-semibold text-slate-200">Production active par jour et par heure (min)</h3>
+          <div id="social-production-heatmap" class="w-full h-72 rounded-lg overflow-hidden"></div>
+        </div>
+      </div>
+
+      <div class="cyber-card p-4 space-y-2">
+        <h3 class="text-sm font-semibold text-slate-200">Volume social quotidien, phases « burst » / « ermite » et production</h3>
+        <div id="social-daily-chart" class="w-full h-80 rounded-lg overflow-hidden"></div>
+        <div id="social-phases-list" class="text-xs text-slate-400 space-y-1"></div>
+      </div>
+
+      <div class="cyber-card p-4 space-y-2">
+        <h3 class="text-sm font-semibold text-slate-200">Interlocuteurs</h3>
+        <div class="max-h-96 overflow-y-auto">
+          <table class="w-full text-left text-xs text-slate-300">
+            <thead class="bg-cyber-900 text-slate-400 uppercase tracking-wider sticky top-0">
+              <tr>
+                <th class="py-2 px-3">Conversation</th>
+                <th class="py-2 px-3">Source</th>
+                <th class="py-2 px-3">Vous</th>
+                <th class="py-2 px-3">Eux</th>
+                <th class="py-2 px-3">Part de vos messages</th>
+                <th class="py-2 px-3">Initiations (vous / eux)</th>
+                <th class="py-2 px-3">Délai de réponse médian (vous / eux)</th>
+                <th class="py-2 px-3">Dernier échange</th>
+              </tr>
+            </thead>
+            <tbody id="social-conversations-tbody"></tbody>
           </table>
         </div>
       </div>
