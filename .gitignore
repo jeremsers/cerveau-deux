@@ -16,6 +16,8 @@ models/*
 # --- Données Brutes Takeout ---
 takeout_raw/*
 !takeout_raw/.gitkeep
+social_raw/*
+!social_raw/.gitkeep
 takeoutraw/*
 !takeoutraw/.gitkeep
 

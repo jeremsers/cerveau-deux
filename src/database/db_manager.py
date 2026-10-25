@@ -618,6 +618,30 @@ class DBManager:
             )
             conn.execute("PRAGMA user_version = 8;")
 
+        if version < 9:
+            # Logs sociaux bruts (v0.8.0) : Discord (paquet officiel) et Messenger (export Facebook)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS social_raw_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    message_id TEXT NOT NULL UNIQUE,
+                    timestamp DATETIME NOT NULL,
+                    author TEXT NOT NULL,
+                    is_me INTEGER NOT NULL DEFAULT 0,
+                    content TEXT NOT NULL,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    conversation_id TEXT NOT NULL,
+                    conversation_name TEXT,
+                    conversation_type TEXT NOT NULL,
+                    imported_at DATETIME NOT NULL
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_social_ts ON social_raw_messages(timestamp);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_social_conv ON social_raw_messages(source, conversation_id, timestamp);")
+            conn.execute("PRAGMA user_version = 9;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -2049,6 +2073,70 @@ class DBManager:
                 """
             )
             return [dict(r) for r in cur.fetchall()]
+
+    # ==========================================================================
+    # LOGS SOCIAUX BRUTS (v0.8.0)
+    # ==========================================================================
+
+    def insert_social_messages_batch(self, messages: List[Dict[str, Any]]) -> int:
+        """Insère des messages sociaux (dédoublonnés par message_id) ; retourne le nombre de nouveaux messages."""
+        if not messages:
+            return 0
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        payload = [
+            (
+                m["source"], m["message_id"], m["timestamp"].strftime("%Y-%m-%d %H:%M:%S") if isinstance(m["timestamp"], datetime) else str(m["timestamp"]),
+                m["author"], 1 if m["is_me"] else 0, m["content"], len(m["content"]), m["conversation_id"],
+                m.get("conversation_name"), m["conversation_type"], now,
+            )
+            for m in messages
+        ]
+        with self.get_connection() as conn:
+            before = conn.total_changes
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO social_raw_messages (source, message_id, timestamp, author, is_me, content, char_count,
+                    conversation_id, conversation_name, conversation_type, imported_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                payload,
+            )
+            return conn.total_changes - before
+
+    def get_social_messages(
+        self, source: Optional[str] = None, conversation_id: Optional[str] = None, only_mine: bool = False
+    ) -> List[Dict[str, Any]]:
+        clauses, params = [], []
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
+        if conversation_id:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if only_mine:
+            clauses.append("is_me = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                f"SELECT * FROM social_raw_messages {where} ORDER BY timestamp, id;", params
+            ).fetchall()]
+
+    def delete_social_conversation(self, source: str, conversation_id: str) -> int:
+        """Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS)."""
+        with self.get_connection() as conn:
+            return conn.execute(
+                "DELETE FROM social_raw_messages WHERE source = ? AND conversation_id = ?;", (source, conversation_id)
+            ).rowcount
+
+    def get_social_conversations(self) -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                """
+                SELECT source, conversation_id, MAX(conversation_name) AS conversation_name, MAX(conversation_type) AS conversation_type,
+                       COUNT(*) AS messages, SUM(is_me) AS mine, MIN(timestamp) AS first_ts, MAX(timestamp) AS last_ts
+                FROM social_raw_messages GROUP BY source, conversation_id ORDER BY messages DESC;
+                """
+            ).fetchall()]
 
     # ==========================================================================
     # YOUTUBE « DEEP WATCH » (v0.7.2)

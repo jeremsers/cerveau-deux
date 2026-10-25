@@ -320,6 +320,16 @@ def run_backfill_taxonomy(limit: Optional[int] = None) -> None:
     )
 
 
+def run_ingest_social(path: Optional[str] = None) -> None:
+    """Importe les logs sociaux bruts (Discord, Messenger) dans social_raw_messages (v0.8.0)."""
+    logger.info("=== Ingestion des logs sociaux (v0.8.0) ===")
+    from src.database.db_manager import DBManager
+    from src.ingestors.social_ingestor import ingest_social
+
+    stats = ingest_social(DBManager(), root=Path(path) if path else None)
+    logger.info("Ingestion sociale terminée : %s", stats)
+
+
 def run_web(port: Optional[int] = None, host: Optional[str] = None) -> None:
     """Lance le serveur FastAPI/Uvicorn du Web Command Center et ouvre le navigateur."""
     import threading
@@ -384,6 +394,7 @@ Exemples d'utilisation :
   python run_exocortex.py --all               # Lance démons de fond + Command Center Web au premier plan
   python run_exocortex.py --stop              # Arrête proprement démons, serveur web et dashboard
   python run_exocortex.py --backfill-taxonomy --limit 500  # Rétro-classe l'historique (sous-domaines, entités)
+  python run_exocortex.py --ingest-social     # Importe les exports Discord / Messenger de social_raw/
   python run_exocortex.py --kanban-status     # Affiche l'état du Kanban et actualise AGENT_QUEUE.md
   python run_exocortex.py --next-task         # Dépile la tâche prête la plus prioritaire
   python run_exocortex.py --complete-task EXO-005  # Marque la tâche EXO-005 comme terminée
@@ -408,6 +419,11 @@ Exemples d'utilisation :
     group.add_argument("--defrag-graph", action="store_true", help="Exécute le Sommeil Profond pour défragmenter les fiches redondantes.")
     group.add_argument("--stop", action="store_true", help="Arrête proprement démons, serveur web et dashboard.")
     group.add_argument(
+        "--ingest-social",
+        action="store_true",
+        help="Importe les exports Discord (paquet officiel) et Messenger déposés dans social_raw/ (ou --path).",
+    )
+    group.add_argument(
         "--backfill-taxonomy",
         action="store_true",
         help="Rétro-classe l'historique aux niveaux sous-domaine/entités (reprenable, --limit éléments max).",
@@ -422,6 +438,7 @@ Exemples d'utilisation :
     parser.add_argument("--date", type=str, default=None, help="Date optionnelle pour la consolidation (YYYY-MM-DD).")
     parser.add_argument("--limit", type=int, default=None, help="Limite optionnelle de sessions à distiller lors du Takeout.")
     parser.add_argument("--project", type=str, default=None, help="Filtrer par project_id (ex: exocortex).")
+    parser.add_argument("--path", type=str, default=None, help="Dossier d'exports pour --ingest-social (défaut : SOCIAL_RAW_DIR).")
     parser.add_argument("--port", type=int, default=None, help=f"Port d'écoute du serveur Web (défaut: {settings.WEB_GUI_PORT}).")
     parser.add_argument("--host", type=str, default=None, help=f"Hôte d'écoute du serveur Web (défaut: {settings.WEB_GUI_HOST}).")
 
@@ -464,6 +481,8 @@ Exemples d'utilisation :
         run_stop()
     elif args.backfill_taxonomy:
         run_backfill_taxonomy(args.limit)
+    elif args.ingest_social:
+        run_ingest_social(args.path)
     elif args.import_profile:
         run_import_profile(args.import_profile)
 

@@ -457,6 +457,18 @@ class Settings(BaseModel):
     GRAPHRAG_SOURCES_WEIGHT: float = Field(default_factory=lambda: float(os.getenv("GRAPHRAG_SOURCES_WEIGHT", "0.8")))
     GRAPHRAG_SOURCES_K: int = Field(default_factory=lambda: int(os.getenv("GRAPHRAG_SOURCES_K", "3")))
 
+    # --- Logs sociaux (v0.8.0) : exports Discord et Messenger déposés dans SOCIAL_RAW_DIR ---
+    SOCIAL_RAW_DIR: Path = Field(
+        default_factory=lambda: Path(os.getenv("SOCIAL_RAW_DIR", "./social_raw")).resolve()
+    )
+    # Vos noms tels qu'ils apparaissent dans Messenger (séparés par des virgules) : seuls vos messages
+    # sont marqués is_me. Le paquet Discord ne contient que vos messages.
+    SOCIAL_MY_NAMES: List[str] = Field(default_factory=lambda: _env_list("SOCIAL_MY_NAMES", ""))
+    # Conversations jamais importées : nom, identifiant ou nom de dossier (séparés par des virgules)
+    SOCIAL_EXCLUDED_CONVERSATIONS: List[str] = Field(
+        default_factory=lambda: _env_list("SOCIAL_EXCLUDED_CONVERSATIONS", "")
+    )
+
     # --- Compilation Google Drive : catégories jamais exportées (v0.5.2, D6) ---
     DRIVE_EXCLUDED_TOPICS: List[str] = Field(
         default_factory=lambda: _env_list(

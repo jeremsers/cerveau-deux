@@ -22,6 +22,7 @@ from pathlib import Path
 _SESSION_SANDBOX = Path(tempfile.mkdtemp(prefix="exocortex-tests-"))
 os.environ["VAULT_ROOT"] = str(_SESSION_SANDBOX / "Vault_Data")
 os.environ["TAKEOUT_DIR"] = str(_SESSION_SANDBOX / "takeout_raw")
+os.environ["SOCIAL_RAW_DIR"] = str(_SESSION_SANDBOX / "social_raw")
 os.environ["MODELS_DIR"] = str(_SESSION_SANDBOX / "models")
 os.environ["OLLAMA_BASE_URL"] = os.environ.get("EXOCORTEX_TEST_OLLAMA_URL", "http://127.0.0.1:9")
 os.environ["LLM_BACKEND"] = "ollama"
@@ -70,6 +71,7 @@ def exo_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ExoEnv:
     vault_root = tmp_path / "Vault_Data"
     monkeypatch.setattr(settings, "VAULT_ROOT", vault_root)
     monkeypatch.setattr(settings, "TAKEOUT_DIR", tmp_path / "takeout_raw")
+    monkeypatch.setattr(settings, "SOCIAL_RAW_DIR", tmp_path / "social_raw")
     settings.ensure_directories()
 
     db = DBManager(db_path=settings.DB_PATH)
