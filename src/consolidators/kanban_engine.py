@@ -452,7 +452,7 @@ status: "ready_for_agent"
 
         lines: List[str] = [
             "# 🤖 MANIFESTE D'EXÉCUTION AGENT CODEUR (AGENT_QUEUE.md)",
-            f"*Généré automatiquement par le Module 7 (Kanban Exécutif & Studio SOTA)*  ",
+            "*Généré automatiquement par le Module 7 (Kanban Exécutif & Studio SOTA)*  ",
             f"*Dernière synchronisation : {now_str}*",
             "",
             "> [!NOTE] Invariants d'Exécution",

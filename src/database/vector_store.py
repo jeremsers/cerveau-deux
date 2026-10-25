@@ -20,7 +20,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 import lancedb
 import pyarrow as pa
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from src.config import settings
 from src.llm.ollama_client import llm_client
@@ -75,7 +75,10 @@ class VectorStore:
     def _init_table(self) -> None:
         """Ouvre la table existante ou l'initialise avec le schéma adéquat."""
         try:
-            if self.table_name in self._db.table_names():
+            # list_tables() remplace table_names(), déprécié (v0.9.6, G3) ; repli pour les versions antérieures
+            listing = self._db.list_tables() if hasattr(self._db, "list_tables") else self._db.table_names()
+            names = getattr(listing, "tables", listing)
+            if self.table_name in names:
                 self._table = self._db.open_table(self.table_name)
                 logger.info("Table vectorielle LanceDB '%s' chargée avec succès.", self.table_name)
             else:

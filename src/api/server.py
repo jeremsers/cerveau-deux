@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import sys
 from collections import defaultdict
@@ -20,7 +19,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, status
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
@@ -34,7 +33,6 @@ from src.config import (
     COGNITIVE_MODES,
     DISTILLATION_STATUSES,
     normalize_cognitive_mode,
-    normalize_to_macro_topic,
     settings,
 )
 from src.consolidators.drive_compiler import DriveCompiler
@@ -68,6 +66,7 @@ from src.utils.cognitive_metrics import (
 )
 from src.utils.local_auth import TOKEN_HEADER, get_local_token, token_matches
 from src.utils.path_safety import UnsafePathError, resolve_within
+from src.utils.scheduler import consolidation_status
 
 logger = logging.getLogger("Exocortex.API")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -266,6 +265,8 @@ def get_system_status() -> Dict[str, Any]:
         "ollama_alive": alive,
         "bootloader_content": bootloader_content,
         "drift_state": compute_drift_status(raw_drift).model_dump(),
+        # Dernière consolidation, nuit manquée, consolidation en cours (v0.9.6, F1)
+        "consolidation": consolidation_status(),
     }
 
 

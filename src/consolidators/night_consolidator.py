@@ -29,19 +29,12 @@ from pydantic import BaseModel, Field
 from tqdm import tqdm
 
 from src.config import AUTHORIZED_SEMANTIC_TOPICS, normalize_to_macro_topic, settings
-from src.database.db_manager import (
-    DailyMetricRecord,
-    DBManager,
-    HistoricalFootprintRecord,
-    RawActivityRecord,
-)
+from src.database.db_manager import DailyMetricRecord, DBManager
 from src.database.vector_store import vector_store
 from src.consolidators.drive_compiler import DriveCompiler
 from src.llm.ollama_client import HardwareProbe, InterProcessVRAMLock, VRAMBusyError, VRAMInsufficientError, llm_client
 from src.llm.prompts import (
-    SYSTEM_PROMPT_ANTI_WIKIPEDIA,
     PROMPT_STRICT_TAXONOMY_RULE,
-    PROMPT_DYNAMIC_TAXONOMY_RULE,
     PROMPT_NIGHT_DAY_SYNTHESIS_SYSTEM,
     PROMPT_NIGHT_CONCEPT_SYNTHESIS_SYSTEM,
     build_sub_topic_rule,
@@ -1237,7 +1230,15 @@ class NightConsolidator:
                 except VRAMBusyError as exc:
                     logger.warning("%s Consolidation en mode CPU.", exc)
                     self.cpu_only = True
-                return self._consolidate(target_date)
+                result = self._consolidate(target_date)
+            # Fin notée pour la planification et le bandeau « nuit manquée » (v0.9.6, F1)
+            try:
+                from src.utils.scheduler import record_consolidation
+
+                record_consolidation(result or {})
+            except Exception as exc:
+                logger.debug("État de consolidation non enregistré : %s", exc)
+            return result
         finally:
             guard.release()
 

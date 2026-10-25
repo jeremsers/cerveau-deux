@@ -28,6 +28,8 @@ os.environ["OLLAMA_BASE_URL"] = os.environ.get("EXOCORTEX_TEST_OLLAMA_URL", "htt
 os.environ["LLM_BACKEND"] = "ollama"
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["TAKEOUT_MODE"] = "web_manual"
+# Jamais de consolidation planifiée lancée par un démon de test (v0.9.6)
+os.environ["NIGHTLY_CONSOLIDATION_ENABLED"] = "false"
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:

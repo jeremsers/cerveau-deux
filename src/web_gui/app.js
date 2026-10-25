@@ -244,6 +244,29 @@ async function updateSystemStatus() {
       }
     }
 
+    // Dernière consolidation nocturne : nuit manquée signalée (v0.9.6, F1)
+    const nightDot = document.getElementById("night-dot");
+    const nightVal = document.getElementById("night-val");
+    if (nightDot && nightVal && data.consolidation) {
+      const night = data.consolidation;
+      let label = "jamais";
+      let color = "amber";
+      if (night.running) {
+        label = "en cours";
+        color = "sky";
+      } else if (night.hours_ago !== null && night.hours_ago !== undefined) {
+        label = night.hours_ago < 1 ? "< 1 h" : `il y a ${Math.round(night.hours_ago)} h`;
+        color = night.stale ? "amber" : night.cpu_only ? "sky" : "emerald";
+      }
+      nightDot.className = `w-2 h-2 rounded-full bg-${color}-400`;
+      nightVal.innerText = `${label}${night.cpu_only && !night.running ? " (CPU)" : ""}`;
+      nightVal.className = `font-semibold text-${color}-400`;
+      document.getElementById("topbar-night")?.setAttribute(
+        "title",
+        night.stale ? "Aucune consolidation terminée récemment : le démon la lance après 3 h, dès 20 min d'inactivité." : ""
+      );
+    }
+
     // Sauvegarde Bootloader pour ouverture instantanée
     state.bootloaderContent = data.bootloader_content || "# Context Bootloader\n\nAucun bootloader actif.";
   } catch (err) {

@@ -1,8 +1,8 @@
 # 🧠 DOCUMENTATION TECHNIQUE & FONCTIONNELLE EXHAUSTIVE — EXOCORTEX & TÉLÉMÉTRIE COGNITIVE
 
 **Système :** Exocortex & Télémétrie Cognitive  
-**Version actuelle :** v0.5.7 (mise à jour suite à l'audit de conformité du 24 octobre 2026)  
-**Date de révision :** 24 Octobre 2026  
+**Version actuelle :** v0.9.6 (mise à jour suite à l'audit de conformité du 25 octobre 2026)  
+**Date de révision :** 25 Octobre 2026  
 **Environnement cible :** Windows 11 Pro 64-bit, GPU NVIDIA GeForce RTX 4070 Ti Super (16 Go VRAM), CPU Intel Core i7-14700KF, 64 Go RAM DDR5.
 
 ---
@@ -21,7 +21,7 @@
 10. [Moteur LLM Hybride, Modelfiles & Auto-Guérison JSON](#10-moteur-llm-hybride-modelfiles--auto-guérison-json)
 11. [Taxonomie Sémantique Fermée & Règles Anti-Wikipédia](#11-taxonomie-sémantique-fermée--règles-anti-wikipédia)
 12. [Scripts de Pilotage & Déploiement Opérationnel](#12-scripts-de-pilotage--déploiement-opérationnel)
-13. [Modules ajoutés de v0.2 à v0.5.7](#13-modules-ajoutés-de-v02-à-v057)
+13. [Modules ajoutés de v0.2 à v0.9.6](#13-modules-ajoutés-de-v02-à-v096)
 
 ---
 
@@ -39,7 +39,7 @@ flowchart TD
     end
 
     subgraph Stockage ["2. Persistance Locale & Tampons"]
-        M2 -->|"Dwell Time >= 20s"| SQLITE[("SQLite WAL : telemetry.db\n(7 tables relationnelles)")]
+        M2 -->|"Dwell Time >= 20s"| SQLITE[("SQLite WAL : telemetry.db\n(24 tables relationnelles)")]
         M1 -->|"Sessions, messages\net empreintes Search/YouTube"| SQLITE
         M2 -.->|"Hyperfocus >= 180s\n(dHash anti-doublon)"| STAGING["_System_Buffer/screen_staging/\n(Captures .webp qualité 75)"]
     end
@@ -246,7 +246,7 @@ Le Module 2 (`src/daemons/telemetry_daemon.py`) observe l'activité sur le burea
 
 ## 6. MODULE 3 : CONSOLIDATEUR NOCTURNE & SOMMEIL PARADOXAL
 
-Le Module 3 (`src/consolidators/night_consolidator.py`) constitue le moteur de mémoire différée de l'Exocortex. Il s'exécute la nuit ou à la demande (`python run_exocortex.py --consolidate`).
+Le Module 3 (`src/consolidators/night_consolidator.py`) constitue le moteur de mémoire différée de l'Exocortex. Depuis v0.9.6, le démon de télémétrie le lance une fois par jour à partir de 3 h, dès 20 minutes d'inactivité (`src/utils/scheduler.py`) ; il reste disponible à la demande (`python run_exocortex.py --consolidate`, bouton du Command Center). Un verrou `consolidation.lock` refuse toute seconde consolidation simultanée, et une date déjà consolidée retrouve ses fiches au lieu d'en créer de nouvelles.
 
 ### Le Sommeil Paradoxal en 3 Passes VRAM
 
@@ -501,7 +501,7 @@ Tous les prompts de distillation et de synthèse imposent l'invariant strict sui
 ### Lanceurs Silencieux Windows
 - **`start_exocortex.bat` :**
   - Vérifie la configuration du serveur Ollama et provisionne les modèles (`--init-models`).
-  - Lance en tâche de fond le démon de télémétrie et l'injecteur Hippocampe via `pythonw.exe`.
+  - Lance en tâche de fond le démon de télémétrie (qui planifie aussi la consolidation nocturne) et l'injecteur Hippocampe via `pythonw.exe`.
   - Lance le Command Center Web (`--web`) et l'ouvre dans le navigateur.
 - **`stop_exocortex.bat` :**
   - Appelle `run_exocortex.py --stop` : les démons reçoivent un signal (fichier `stop_daemons.flag`), sauvegardent la fenêtre en cours et s'arrêtent ; le serveur web et Streamlit sont ensuite arrêtés. Plus de dépendance à `wmic`.
@@ -545,7 +545,7 @@ La suite est hermétique : `tests/conftest.py` redirige coffre, base, Takeout, O
 
 ---
 
-## 13. MODULES AJOUTÉS DE v0.2 À v0.5.7
+## 13. MODULES AJOUTÉS DE v0.2 À v0.9.6
 
 | Version | Module | Rôle |
 |---|---|---|
@@ -556,5 +556,10 @@ La suite est hermétique : `tests/conftest.py` redirige coffre, base, Takeout, O
 | v0.4.0 | Ingestion vocale et défragmenteur | Mémos de `voice_inbox/` transcrits sur CPU et distillés ; fusion des fiches redondantes et callouts d'évolution d'arbitrage. |
 | v0.5.0 | Command Center Web | API FastAPI (port 8500) et interface web en 6 vues ; remplace Streamlit comme interface principale. |
 | v0.5.1 → v0.5.7 | Remédiation de l'audit | Intégrité des données, sécurité réseau (CORS, jeton, CSP), fonctions rétablies (vocal, rafales, profil, mode CPU), contrats d'interface, exactitude des métriques, robustesse des démons, verrou VRAM inter-processus. Détail dans `tech specs/0.5.x/changelog_0.5.x.md`. |
+| v0.6.0 → v0.6.2 | Taxonomie fractale (`taxonomy_consolidator.py`, `git_history.py`) | Pilier → sous-domaine → entités, rétro-classification (`--backfill-taxonomy`), consolidation hebdomadaire, commits Git, vue « Échelles & Cycles » (sunburst, Consommation vs Cristallisation, cycles d'obsession). |
+| v0.7.0 → v0.7.2 | Extension « omnisciente » (`reading_digest.py`, `video_digest.py`) | Interrupteur et pause, engagement réel, surlignages, lecteur DOM, YouTube Deep Watch, fiches `04_Sources/`, GraphRAG sur les sources. |
+| v0.8.0 → v0.8.3 | Logs sociaux et jumeau socratique (`social_*`, `socratic_engine.py`) | Ingestion Discord et Messenger, rythmes sociaux, unités de pensée, style, lexique, croyances, avocat du diable, rapport mensuel de biais, question du matin. |
+| v0.9.0 → v0.9.2 | Incubateur d'idées (`idea_incubator.py`) | Idées extraites des chats, mémos et messages, dédoublonnage, promotion Kanban, session socratique, glisser-déposer. |
+| v0.9.3 → v0.9.6 | Remédiation de l'audit du 25/10 | Fiches et journaux sans doublon ni perte, consolidation unique et planifiée, confidentialité stricte (Drive, MCP, presse-papier, domaines sensibles), corrélation sociale mesurée, taxonomie cohérente dans toutes les tables. Détail dans `tech specs/0.9.x/changelog_0.9.x.md`. |
 
-Base SQLite à 7 tables : `raw_activity`, `daily_metrics`, `chat_sessions`, `chat_messages`, `historical_footprints`, `projects`, `kanban_tasks` (schéma versionné par `PRAGMA user_version`).
+Base SQLite à 24 tables, schéma versionné par `PRAGMA user_version` (v14) : activité et mémoire (`raw_activity`, `daily_metrics`, `chat_sessions`, `chat_messages`, `historical_footprints`), Kanban (`projects`, `kanban_tasks`), taxonomie (`sub_topics`, `entities`, `entity_aliases`, `taxonomy_backfill_attempts`, `git_commits`), extension (`web_engagement`, `web_highlights`, `web_pages`, `video_watch_sessions`, `youtube_videos`), social (`social_raw_messages`, `social_hourly_stats`, `social_conversation_stats`, `social_units`, `beliefs`), incubateur (`ideas`, `idea_scan_cursor`).

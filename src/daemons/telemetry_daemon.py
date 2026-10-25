@@ -12,7 +12,6 @@ import ctypes
 from ctypes import wintypes
 import json
 import logging
-import os
 import signal
 import sys
 import time
@@ -45,6 +44,10 @@ from src.daemons.browser_telemetry_receiver import BrowserTelemetryServer
 from src.database.db_manager import DBManager, RawActivityRecord
 from src.utils.lifecycle import clear_stop_flag, stop_requested
 from src.utils.privacy import is_browser_executable, is_sensitive_window
+from src.utils.scheduler import NightlyScheduler
+
+# Fréquence de revérification de la capacité vision du modèle de la Passe 1 (SCREEN_CAPTURE_MODE=auto)
+VISION_RECHECK_SEC = 1800
 
 logger = logging.getLogger("Exocortex.TelemetryDaemon")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -321,6 +324,10 @@ class TelemetryDaemon:
         self._known_projects_cache: List[Dict[str, Any]] = []
         self._last_projects_refresh_ts: float = 0.0
         self.running: bool = False
+        # Consolidation nocturne planifiée (v0.9.6, F1) et captures conditionnées à la vision (F2)
+        self.scheduler = NightlyScheduler()
+        self._vision_available: Optional[bool] = None
+        self._vision_checked_at: float = 0.0
         self._setup_signals()
 
     def get_known_projects(self) -> List[Dict[str, Any]]:
@@ -362,6 +369,29 @@ class TelemetryDaemon:
         self.flush_current_window()
         logger.info("Démon arrêté proprement.")
         sys.exit(0)
+
+    def screen_capture_enabled(self) -> bool:
+        """
+        Captures d'écran (v0.9.6, F2) : `SCREEN_CAPTURE_MODE` = true / false, ou auto (défaut) : seulement si le
+        modèle de la Passe 1 déclare la capacité vision, revérifié toutes les 30 min. Un modèle sans vision ne
+        lirait jamais les images : elles ne seraient que du contenu d'écran privé en attente de suppression.
+        """
+        mode = settings.SCREEN_CAPTURE_MODE
+        if mode in ("1", "true", "yes", "oui"):
+            return True
+        if mode in ("0", "false", "no", "non"):
+            return False
+        now = time.time()
+        if now - self._vision_checked_at >= VISION_RECHECK_SEC:
+            self._vision_checked_at = now
+            try:
+                from src.llm.ollama_client import llm_client
+
+                llm_client._capabilities.pop(settings.MODEL_FAST_VISION, None)
+                self._vision_available = llm_client.supports(settings.MODEL_FAST_VISION, "vision")
+            except Exception:
+                self._vision_available = None
+        return self._vision_available is True
 
     def is_blacklisted(self, executable: str, window_title: str) -> bool:
         """
@@ -616,7 +646,7 @@ class TelemetryDaemon:
                         and (datetime.now() - self.current_state.last_screenshot_ts).total_seconds() >= 180
                     )
                 )
-                if should_capture and hwnd > 0 and not self.current_state.sensitive:
+                if should_capture and hwnd > 0 and not self.current_state.sensitive and self.screen_capture_enabled():
                     self.capture_window_webp(hwnd)
 
     def run_loop(
@@ -624,6 +654,7 @@ class TelemetryDaemon:
         max_cycles: Optional[int] = None,
         interval_sec: Optional[float] = None,
         enable_browser_receiver: bool = True,
+        enable_scheduler: bool = True,
     ) -> None:
         """Boucle de polling principale du démon."""
         polling_interval = interval_sec or settings.POLLING_INTERVAL_SEC
@@ -647,6 +678,11 @@ class TelemetryDaemon:
                     logger.info("Signal d'arrêt propre reçu : sauvegarde de la fenêtre en cours.")
                     break
                 self.step()
+                if enable_scheduler:
+                    try:
+                        self.scheduler.tick(datetime.now(), get_user_idle_seconds())
+                    except Exception as sched_exc:
+                        logger.debug("Planificateur nocturne : %s", sched_exc)
                 cycles += 1
                 if max_cycles and cycles >= max_cycles:
                     break

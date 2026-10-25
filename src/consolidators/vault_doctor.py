@@ -6,7 +6,6 @@ et la mise à niveau in-place des notes conceptuelles de 02_Concepts/.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import shutil

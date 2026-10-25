@@ -7,17 +7,15 @@ détecte les rafales (Burst Clustering) et génère les fichiers de staging et l
 
 from __future__ import annotations
 
-import html
 import json
 import logging
-import os
 import re
 import sys
 import time
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Permet l'exécution directe : python src/ingestors/takeout_ingestor.py
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent

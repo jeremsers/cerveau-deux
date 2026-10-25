@@ -6,13 +6,10 @@ Interface analytique locale complète, moderne et sombre, interrogeant directeme
 from __future__ import annotations
 
 import json
-import logging
-import os
-import sqlite3
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -20,11 +17,10 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
 import pyperclip
 import streamlit as st
 
-from src.config import AUTHORIZED_SEMANTIC_TOPICS, normalize_cognitive_mode, normalize_to_macro_topic, settings
+from src.config import AUTHORIZED_SEMANTIC_TOPICS, normalize_cognitive_mode, settings
 from src.consolidators.kanban_engine import build_project_record, kanban_engine
 from src.database.db_manager import DBManager
 from src.utils.cognitive_metrics import (

@@ -9,16 +9,14 @@ Exécute le Sommeil Profond pour lutter contre l'entropie du coffre Obsidian :
 
 from __future__ import annotations
 
-import json
 import logging
 import math
-import os
 import re
 import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from pydantic import BaseModel, Field
 

@@ -14,14 +14,13 @@ from __future__ import annotations
 import argparse
 import ctypes
 import logging
-import os
 import re
 import sys
 import threading
 import time
 import winsound
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -33,7 +32,6 @@ from pynput import keyboard
 from src.config import settings
 from src.database.db_manager import DBManager
 from src.database.graph_rag import HybridGraphRAG
-from src.database.vector_store import vector_store
 from src.llm.ollama_client import VRAMBusyError, llm_client
 from src.utils.lifecycle import clear_stop_flag, stop_requested
 
@@ -312,7 +310,7 @@ class HippocampusInjector:
 
         graph_section = ""
         if formatted_neighbors:
-            graph_section = f"\n\n### Connexions de Graphe (1-Hop Wikilinks) :\n" + "\n".join(formatted_neighbors)
+            graph_section = "\n\n### Connexions de Graphe (1-Hop Wikilinks) :\n" + "\n".join(formatted_neighbors)
         # Sources lues ou regardées (v0.7.2), distinguées de vos propres fiches
         source_lines = [
             f"- {'Vidéo' if s.get('source_kind') == 'youtube' else 'Lecture'} : **{s.get('title')}** "

@@ -530,6 +530,17 @@ class Settings(BaseModel):
     # Adresses e-mail Git de l'utilisateur (en plus du user.email de chaque dépôt)
     GIT_MY_EMAILS: List[str] = Field(default_factory=lambda: _env_list("GIT_MY_EMAILS", ""))
 
+    # --- Consolidation planifiée par le démon de télémétrie (v0.9.6, F1) ---
+    NIGHTLY_CONSOLIDATION_ENABLED: bool = Field(
+        default_factory=lambda: os.getenv("NIGHTLY_CONSOLIDATION_ENABLED", "true").strip().lower() in ("1", "true", "yes", "oui")
+    )
+    NIGHTLY_CONSOLIDATION_HOUR: int = Field(default_factory=lambda: int(os.getenv("NIGHTLY_CONSOLIDATION_HOUR", "3")))
+    NIGHTLY_CONSOLIDATION_IDLE_MIN: int = Field(default_factory=lambda: int(os.getenv("NIGHTLY_CONSOLIDATION_IDLE_MIN", "20")))
+    # Bandeau du Command Center : « nuit manquée » au-delà de N heures sans consolidation terminée
+    NIGHTLY_CONSOLIDATION_STALE_HOURS: int = Field(default_factory=lambda: int(os.getenv("NIGHTLY_CONSOLIDATION_STALE_HOURS", "36")))
+    # Captures d'écran du démon (v0.9.6, F2) : « auto » = seulement si le modèle de la Passe 1 déclare la vision
+    SCREEN_CAPTURE_MODE: str = Field(default_factory=lambda: os.getenv("SCREEN_CAPTURE_MODE", "auto").strip().lower())
+
     # --- Injecteur Hippocampe (v0.5.6, E1) : syntaxe pynput GlobalHotKeys ---
     HIPPOCAMPUS_HOTKEY: str = Field(
         default_factory=lambda: os.getenv("HIPPOCAMPUS_HOTKEY", "<ctrl>+<alt>+<space>")

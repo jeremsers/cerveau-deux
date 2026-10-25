@@ -9,13 +9,11 @@ Compile et écrase les 4 méga-fichiers Markdown synchronisés dans Vault_Data/G
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
-import os
 import re
 import sys
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 

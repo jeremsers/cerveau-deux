@@ -270,20 +270,23 @@ def _similar(a: str, b: str) -> bool:
     return bool(ta and tb) and len(ta & tb) / len(ta | tb) >= BELIEF_SIMILARITY
 
 
-def record_belief(db: DBManager, statement: str, stance: str, unit: Dict[str, Any]) -> str:
+def record_belief(db: DBManager, statement: str, stance: str, unit: Dict[str, Any],
+                  beliefs: Optional[List[Dict[str, Any]]] = None) -> str:
     """
     Rattache une position à une croyance existante du même pilier (thèse proche) ou en crée une.
     Une position contraire révise l'ancienne croyance. Retourne « new », « evidence » ou « revised ».
+    `beliefs` : croyances actives déjà chargées par l'appelant (v0.9.6, O1 : plus de relecture par position).
     """
     stance = stance.strip().lower() if stance.strip().lower() in ("pour", "contre", "nuancé", "nuance") else "pour"
     stance = "nuancé" if stance == "nuance" else stance
     seen = str(unit["start_ts"])[:19]
     evidence = {"unit_id": unit["unit_id"], "date": seen[:10], "source": unit["source"], "excerpt": unit["content"][:200]}
-    for belief in db.get_beliefs():
+    for belief in (beliefs if beliefs is not None else db.get_beliefs()):
         if belief["semantic_topic"] == unit.get("semantic_topic") and _similar(belief["statement"], statement):
             # Seul pour ↔ contre est une position contraire ; « nuancé » ajoute une source (v0.9.5, M2)
             if belief["stance"] == stance or "nuancé" in (stance, belief["stance"]):
                 db.add_belief_evidence(belief["id"], seen, evidence)
+                belief["last_seen"] = max(str(belief["last_seen"])[:19], seen)  # cache de l'appelant à jour
                 return "evidence"
             if seen >= str(belief["last_seen"])[:19]:
                 new_id = db.insert_belief(statement, stance, unit.get("semantic_topic"), unit.get("sub_topic"), seen, evidence)
@@ -323,8 +326,12 @@ def extract_beliefs(db: DBManager, limit: Optional[int] = None) -> Dict[str, int
             if idx.isdigit() and int(idx) < len(batch) and len(item.statement.strip()) >= 10:
                 valid.append((batch[int(idx)], item))
         # Ordre chronologique : une révision ne peut venir qu'après la position qu'elle remplace
+        active = db.get_beliefs()
         for unit, item in sorted(valid, key=lambda pair: str(pair[0]["start_ts"])):
-            stats[record_belief(db, item.statement.strip(), item.stance, unit)] += 1
+            outcome = record_belief(db, item.statement.strip(), item.stance, unit, beliefs=active)
+            stats[outcome] += 1
+            if outcome != "evidence":
+                active = db.get_beliefs()
         db.mark_social_units_beliefs_scanned([u["unit_id"] for u in batch])
     return stats
 
@@ -332,7 +339,6 @@ def extract_beliefs(db: DBManager, limit: Optional[int] = None) -> Dict[str, int
 def render_axioms(beliefs: List[Dict[str, Any]], all_beliefs: List[Dict[str, Any]], exclude_topics: Iterable[str] = (),
                   with_excerpts: bool = True) -> str:
     excluded = set(exclude_topics)
-    by_id = {b["id"]: b for b in all_beliefs}
     revised_from: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     for b in all_beliefs:
         if b.get("revised_by"):

@@ -2909,11 +2909,30 @@ class DBManager:
         return sorted(r[0] for r in rows if r[0])
 
     def link_video_sessions_to_footprints(self, window_hours: int = 12) -> int:
-        """Relie chaque visionnage à l'empreinte YouTube (Takeout) de même titre à moins de `window_hours` heures."""
+        """
+        Relie chaque visionnage à l'empreinte YouTube (Takeout) de même titre à moins de `window_hours` heures.
+        Borné (v0.9.6, O1) : seuls les visionnages couverts par l'historique Takeout sont examinés, et une fois
+        examinés contre une couverture donnée, ils ne le sont de nouveau qu'après un nouvel import.
+        """
         linked = 0
+        state_path = settings.SYSTEM_BUFFER_DIR / "video_link_state.json"
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            state = {}
         with self.get_connection() as conn:
+            max_fp = conn.execute("SELECT MAX(timestamp) FROM historical_footprints WHERE source = 'youtube';").fetchone()[0]
+            if not max_fp:
+                return 0
+            coverage = (datetime.strptime(str(max_fp)[:19], "%Y-%m-%d %H:%M:%S") + timedelta(hours=window_hours)).strftime("%Y-%m-%d %H:%M:%S")
+            lower = state.get("examined_until") if state.get("max_fp") == str(max_fp) else None
             for s in conn.execute(
-                "SELECT id, title, started_at FROM video_watch_sessions WHERE footprint_id IS NULL AND title IS NOT NULL AND title != '';"
+                """
+                SELECT id, title, started_at FROM video_watch_sessions
+                WHERE footprint_id IS NULL AND title IS NOT NULL AND title != '' AND started_at <= ?
+                  AND (? IS NULL OR started_at > ?);
+                """,
+                (coverage, lower, lower),
             ).fetchall():
                 start = datetime.strptime(str(s["started_at"])[:19], "%Y-%m-%d %H:%M:%S")
                 low = (start - timedelta(hours=window_hours)).strftime("%Y-%m-%d %H:%M:%S")
@@ -2928,6 +2947,8 @@ class DBManager:
                 if row:
                     conn.execute("UPDATE video_watch_sessions SET footprint_id = ? WHERE id = ?;", (row[0], s["id"]))
                     linked += 1
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"max_fp": str(max_fp), "examined_until": coverage}), encoding="utf-8")
         return linked
 
     def purge_youtube_transcripts(self, older_than: str) -> int:
@@ -3164,19 +3185,21 @@ class DBManager:
                 f"SELECT * FROM web_highlights {clause} ORDER BY timestamp;", params
             ).fetchall()]
 
-    def link_web_rows_to_activities(self) -> int:
+    def link_web_rows_to_activities(self, max_age_days: int = 30) -> int:
         """
         Rattache engagements et surlignages à la fenêtre de navigateur active au même moment
         (raw_activity, exécutable navigateur ; l'URL identique est préférée). Retourne le nombre
-        de lignes rattachées.
+        de lignes rattachées. Borné aux `max_age_days` derniers jours (v0.9.6, O1) : une ligne restée
+        sans fenêtre (démon arrêté) n'est plus réexaminée chaque nuit indéfiniment.
         """
         from src.utils.privacy import is_browser_executable
 
         linked = 0
+        since = (datetime.now() - timedelta(days=max_age_days)).strftime("%Y-%m-%d %H:%M:%S")
         with self.get_connection() as conn:
             for table, ts_col in (("web_engagement", "started_at"), ("web_highlights", "timestamp")):
                 pending = conn.execute(
-                    f"SELECT id, {ts_col} AS ts, url FROM {table} WHERE raw_activity_id IS NULL;"
+                    f"SELECT id, {ts_col} AS ts, url FROM {table} WHERE raw_activity_id IS NULL AND {ts_col} >= ?;", (since,)
                 ).fetchall()
                 for row in pending:
                     candidates = conn.execute(
