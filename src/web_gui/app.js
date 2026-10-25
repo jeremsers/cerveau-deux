@@ -303,6 +303,9 @@ function loadViewData(viewName) {
     case "kanban":
       initKanbanView();
       break;
+    case "scales":
+      loadScalesView();
+      break;
   }
 }
 
@@ -891,6 +894,188 @@ function renderCircadianQuadrants(quadrants) {
 }
 
 // =============================================================================
+// VUE 7 : ÉCHELLES, CRISTALLISATION & CYCLES D'OBSESSION (v0.6.2)
+// =============================================================================
+
+const QUADRANT_COLORS = { forge: "#38bdf8", boulimie: "#f43f5e", atelier: "#10b981", veille: "#f59e0b" };
+
+function scalesPeriodParam() {
+  const days = document.getElementById("scales-period")?.value || "";
+  return days ? `?days=${encodeURIComponent(days)}` : "";
+}
+
+async function loadScalesView() {
+  await Promise.all([loadScalesHierarchy(), loadScalesMatrix(), loadScalesObsessions()]);
+}
+
+async function loadScalesHierarchy() {
+  try {
+    const data = await apiGet(`/api/telemetry/hierarchy${scalesPeriodParam()}`);
+    renderScalesSunburst(data.nodes || []);
+  } catch (err) {
+    showToast("Échec chargement de la carte multi-échelle", "error");
+  }
+}
+
+function renderScalesSunburst(nodes) {
+  const container = document.getElementById("scales-sunburst");
+  if (!container) return;
+  if (nodes.length === 0) {
+    container.innerHTML = `<p class="text-xs text-slate-500 p-4">Aucune activité classée sur la période.</p>`;
+    return;
+  }
+  // Nœuds identifiés par leur chemin complet (motif B6) : un même sous-domaine ou une même
+  // entité sous deux parents reste distinct. Niveau 4 = mode cognitif, libellé du vocabulaire ;
+  // les couleurs suivent la palette par pilier de Plotly (les enfants héritent de leur pilier).
+  const trace = {
+    type: "sunburst",
+    ids: nodes.map((n) => n.id),
+    // Plotly interprète un pseudo-HTML (<b>, <a href>) dans les libellés : on les échappe
+    labels: nodes.map((n) => esc(n.level === 4 ? modeInfo(n.label).label : n.label)),
+    parents: nodes.map((n) => n.parent),
+    values: nodes.map((n) => n.value),
+    branchvalues: "total",
+    maxdepth: 3,
+    insidetextorientation: "radial",
+    hovertemplate: "<b>%{label}</b><br>%{value:.0f} min<br>%{percentParent:.0%} du parent<extra></extra>",
+    marker: { line: { width: 1, color: "#0f172a" } },
+  };
+  const layout = { template: "plotly_dark", paper_bgcolor: "transparent", margin: { l: 0, r: 0, t: 0, b: 0 }, height: 540 };
+  Plotly.newPlot("scales-sunburst", [trace], layout, { responsive: true, displayModeBar: false });
+}
+
+async function loadScalesMatrix() {
+  try {
+    const data = await apiGet(`/api/telemetry/crystallization${scalesPeriodParam()}`);
+    renderScalesMatrix(data);
+  } catch (err) {
+    showToast("Échec chargement de la matrice de cristallisation", "error");
+  }
+}
+
+function renderScalesMatrix(data) {
+  const rows = data.rows || [];
+  const quadrants = data.quadrants || {};
+  const byQuadrant = {};
+  rows.forEach((r) => (byQuadrant[r.quadrant] = byQuadrant[r.quadrant] || []).push(r));
+
+  const traces = Object.keys(byQuadrant).map((q) => ({
+    type: "scatter",
+    mode: "markers+text",
+    name: (quadrants[q] || q).split(" :")[0],
+    x: byQuadrant[q].map((r) => r.consumption_min),
+    y: byQuadrant[q].map((r) => r.crystallization_min),
+    text: byQuadrant[q].map((r) => esc(r.sub_topic)),
+    customdata: byQuadrant[q].map((r) => [esc(r.macro_topic), Math.round(r.ratio * 100), r.commits, r.notes_created + r.notes_enriched]),
+    textposition: "top center",
+    textfont: { size: 9, color: "#94a3b8" },
+    hovertemplate: "<b>%{text}</b> (%{customdata[0]})<br>Consommation : %{x:.0f} min<br>Cristallisation : %{y:.0f} min<br>"
+      + "Part cristallisée : %{customdata[1]} %<br>Commits : %{customdata[2]} · Fiches : %{customdata[3]}<extra></extra>",
+    marker: {
+      color: QUADRANT_COLORS[q] || "#64748b",
+      size: byQuadrant[q].map((r) => Math.max(8, Math.min(40, Math.sqrt(r.consumption_min + r.crystallization_min) * 2))),
+      opacity: 0.8,
+    },
+  }));
+  const maxVal = Math.max(10, ...rows.map((r) => Math.max(r.consumption_min, r.crystallization_min)));
+  const layout = {
+    template: "plotly_dark",
+    paper_bgcolor: "transparent",
+    plot_bgcolor: "transparent",
+    margin: { l: 60, r: 20, t: 10, b: 50 },
+    height: 380,
+    xaxis: { title: "Consommation (min)", gridcolor: "#1f293d", rangemode: "tozero" },
+    yaxis: { title: "Cristallisation (min)", gridcolor: "#1f293d", rangemode: "tozero" },
+    shapes: [{ type: "line", x0: 0, y0: 0, x1: maxVal, y1: maxVal, line: { color: "#475569", dash: "dot", width: 1 } }],
+    legend: { orientation: "h", y: -0.2 },
+  };
+  if (rows.length === 0) {
+    document.getElementById("scales-matrix-chart").innerHTML = `<p class="text-xs text-slate-500 p-4">Aucune donnée sur la période.</p>`;
+  } else {
+    Plotly.newPlot("scales-matrix-chart", traces, layout, { responsive: true, displayModeBar: false });
+  }
+
+  const table = document.getElementById("scales-matrix-table");
+  if (table) {
+    table.innerHTML = Object.keys(quadrants).map((q) => {
+      const items = (byQuadrant[q] || []).slice(0, 8)
+        .map((r) => `<li>${esc(r.sub_topic)} <span class="text-slate-500">(${esc(r.macro_topic)}, ${Math.round(r.ratio * 100)} %)</span></li>`)
+        .join("");
+      return `<div class="p-2 bg-cyber-900 border border-cyber-700 rounded-lg">
+        <div class="font-semibold" style="color:${QUADRANT_COLORS[q] || "#94a3b8"}">${esc(quadrants[q])}</div>
+        <ul class="mt-1 space-y-0.5 text-slate-300">${items || '<li class="text-slate-500">—</li>'}</ul></div>`;
+    }).join("");
+  }
+  const w = data.weights || {};
+  const weights = document.getElementById("scales-weights");
+  if (weights) {
+    weights.innerText = `Entrées : exploration + média + ${w.footprint_input_min} min par recherche/vidéo + ${w.chat_turn_input_min} min par réponse d'IA. `
+      + `Sorties : production active + ${w.commit_output_min} min par commit + temps des fiches créées (≤ ${w.note_created_max_min} min) `
+      + `ou ${w.note_enriched_min} min par fiche enrichie + 1 min par ${w.chars_per_output_min} caractères écrits.`;
+  }
+}
+
+async function loadScalesObsessions() {
+  const level = document.getElementById("scales-obsession-level")?.value || "sub_topic";
+  try {
+    const data = await apiGet(`/api/telemetry/obsessions?level=${encodeURIComponent(level)}`);
+    renderScalesObsessions(data);
+  } catch (err) {
+    showToast("Échec chargement des cycles d'obsession", "error");
+  }
+}
+
+function renderScalesObsessions(data) {
+  const summary = document.getElementById("scales-obsession-summary");
+  if (summary) {
+    summary.innerText = data.typical_duration_days
+      ? `Courbe-type calculée sur ${data.completed_cycles} cycle(s) terminé(s) : durée médiane ${Math.round(data.typical_duration_days)} jours.`
+      : "Pas encore de cycle terminé : la courbe-type apparaîtra après le premier sujet délaissé plus de 7 jours.";
+  }
+
+  const traces = Object.entries(data.series || {}).map(([name, points]) => ({
+    type: "scatter",
+    mode: "lines",
+    name: esc(name),
+    x: Object.keys(points),
+    y: Object.values(points),
+    line: { width: 2, shape: "spline" },
+  }));
+  const container = document.getElementById("scales-obsession-chart");
+  if (container) {
+    if (traces.length === 0) {
+      container.innerHTML = `<p class="text-xs text-slate-500 p-4">Aucun cycle en cours.</p>`;
+    } else {
+      const layout = {
+        template: "plotly_dark",
+        paper_bgcolor: "transparent",
+        plot_bgcolor: "transparent",
+        margin: { l: 50, r: 20, t: 10, b: 40 },
+        height: 310,
+        xaxis: { gridcolor: "#1f293d" },
+        yaxis: { title: "min / jour", gridcolor: "#1f293d", rangemode: "tozero" },
+        legend: { orientation: "h", y: -0.25, font: { size: 9 } },
+      };
+      Plotly.newPlot("scales-obsession-chart", traces, layout, { responsive: true, displayModeBar: false });
+    }
+  }
+
+  const tbody = document.getElementById("scales-obsession-tbody");
+  if (tbody) {
+    const rows = [...(data.current || []), ...(data.history || []).slice(0, 15)];
+    tbody.innerHTML = rows.map((c) => `<tr class="border-b border-cyber-800 ${c.ongoing ? "text-slate-100" : "text-slate-500"}">
+        <td class="py-1.5 px-3">${esc(c.key)} <span class="text-slate-500">(${esc(c.macro_topic)})</span></td>
+        <td class="py-1.5 px-3 font-mono">${esc(c.start)}</td>
+        <td class="py-1.5 px-3">${esc(c.duration_days)}</td>
+        <td class="py-1.5 px-3">${esc(c.launch_intensity_min)}</td>
+        <td class="py-1.5 px-3">${c.position != null ? `${Math.round(c.position * 100)} %` : c.ongoing ? "—" : "terminé"}</td>
+        <td class="py-1.5 px-3">${esc(c.phase || (c.ongoing ? "en cours" : ""))}</td>
+        <td class="py-1.5 px-3 font-mono">${esc(c.expected_end || "")}</td>
+      </tr>`).join("") || `<tr><td colspan="7" class="py-3 px-3 text-slate-500">Aucun cycle détecté.</td></tr>`;
+  }
+}
+
+// =============================================================================
 // VUE 5 : EXPLORATEUR ÉPISTÉMIQUE (CHATS & EMPREINTES)
 // =============================================================================
 
@@ -1426,6 +1611,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       switchView(btn.dataset.view);
     });
   });
+
+  // Événements Vue 7 : Échelles & Cycles (v0.6.2)
+  document.getElementById("scales-period")?.addEventListener("change", () => {
+    loadScalesHierarchy();
+    loadScalesMatrix();
+  });
+  document.getElementById("scales-obsession-level")?.addEventListener("change", loadScalesObsessions);
 
   // 4. Événements Vue 1 : Chronologie
   document.getElementById("timeline-date-select")?.addEventListener("change", (e) => {

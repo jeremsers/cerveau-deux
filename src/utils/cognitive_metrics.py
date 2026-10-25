@@ -3,11 +3,14 @@ Calculs cognitifs partagés par la consolidation nocturne, l'API web et le dashb
 (v0.5.4, B1/B3/B7/B9) : une seule définition des tunnels d'hyperfocus, de l'état du DriftGuard,
 des KPIs journaliers et du diagnostic circadien, pour que les trois interfaces affichent les
 mêmes chiffres.
+
+v0.6.2 : hiérarchie multi-échelle, matrice Consommation vs Cristallisation et cycles d'obsession.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import json
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 from pydantic import BaseModel, Field
@@ -247,3 +250,330 @@ def diagnose_circadian(quadrants: Dict[str, int]) -> Dict[str, Any]:
     else:
         label, description = "Profil réparti", "Aucune plage horaire ne réunit 40 % de l'activité."
     return {"label": label, "description": f"{description} ({share:.0%} des horodatages).", "dominant_share": round(share, 3)}
+
+
+# ==============================================================================
+# VISUALISATION MULTI-ÉCHELLE (v0.6.2)
+# ==============================================================================
+
+NO_SUB_TOPIC = "Sans_sous_domaine"
+NO_ENTITY = "—"
+MAX_ENTITIES_PER_ROW = 3
+
+
+def _entities(raw: Any) -> List[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [str(e) for e in raw if e]
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [str(e) for e in value if e] if isinstance(value, list) else []
+
+
+def canonical_entities(raw: Any, alias_map: Optional[Dict[str, str]] = None) -> List[str]:
+    """Entités d'une ligne, ramenées à leur nom canonique (fusions d'alias v0.6.1), sans doublon."""
+    from src.config import entity_key
+
+    out: List[str] = []
+    for name in _entities(raw)[:MAX_ENTITIES_PER_ROW]:
+        canon = (alias_map or {}).get(entity_key(name), name)
+        if canon not in out:
+            out.append(canon)
+    return out
+
+
+class HierarchyNode(BaseModel):
+    """Nœud d'un sunburst/treemap Plotly : `id` unique sur tout le chemin, `parent` vide à la racine."""
+    id: str
+    label: str
+    parent: str
+    value: float
+    level: int = Field(description="1 = pilier, 2 = sous-domaine, 3 = entité, 4 = mode cognitif")
+
+
+def build_topic_hierarchy(rows: Iterable[Dict[str, Any]], alias_map: Optional[Dict[str, str]] = None) -> List[HierarchyNode]:
+    """
+    Hiérarchie Pilier → Sous-domaine → Entité → Mode (minutes). La durée d'une activité citant
+    plusieurs entités est répartie entre elles, pour que chaque niveau somme exactement son parent.
+    """
+    nodes: Dict[str, HierarchyNode] = {}
+
+    def add(node_id: str, label: str, parent: str, value: float, level: int) -> None:
+        if node_id in nodes:
+            nodes[node_id].value += value
+        else:
+            nodes[node_id] = HierarchyNode(id=node_id, label=label, parent=parent, value=value, level=level)
+
+    for row in rows:
+        minutes = float(row.get("total_sec") or 0) / 60.0
+        if minutes <= 0:
+            continue
+        macro = row.get("semantic_topic") or UNCLASSIFIED_TOPIC
+        sub = row.get("sub_topic") or NO_SUB_TOPIC
+        mode = normalize_cognitive_mode(row.get("cognitive_mode"))
+        ents = canonical_entities(row.get("entities_json"), alias_map) or [NO_ENTITY]
+        share = minutes / len(ents)
+        macro_id = f"t:{macro}"
+        sub_id = f"{macro_id}|s:{sub}"
+        add(macro_id, macro, "", minutes, 1)
+        add(sub_id, sub, macro_id, minutes, 2)
+        for ent in ents:
+            ent_id = f"{sub_id}|e:{ent}"
+            add(ent_id, ent, sub_id, share, 3)
+            add(f"{ent_id}|m:{mode}", mode, ent_id, share, 4)
+    for node in nodes.values():
+        node.value = round(node.value, 2)
+    return sorted(nodes.values(), key=lambda n: (n.level, -n.value, n.id))
+
+
+# --- Matrice Consommation vs Cristallisation ---------------------------------
+
+# Pondérations en minutes-équivalent, documentées dans le changelog v0.6.2
+FOOTPRINT_INPUT_MIN = 2.0       # une recherche Google ou une vidéo YouTube
+CHAT_TURN_INPUT_MIN = 2.0       # une réponse d'IA lue
+COMMIT_OUTPUT_MIN = 15.0        # un commit (sources Git v0.6.1)
+NOTE_CREATED_MAX_MIN = 120.0    # une fiche créée : son temps investi, plafonné
+NOTE_ENRICHED_MIN = 15.0        # une fiche existante enrichie
+CHARS_PER_OUTPUT_MIN = 200.0    # caractères écrits par l'utilisateur (prompts, mémos)
+
+QUADRANTS = {
+    "forge": "Forge : beaucoup de temps, majoritairement cristallisé",
+    "boulimie": "Boulimie : beaucoup de consommation, peu de cristallisation",
+    "atelier": "Atelier discret : peu de temps, mais productif",
+    "veille": "Veille légère : peu de temps, surtout de la consommation",
+}
+
+
+class CrystallizationRow(BaseModel):
+    macro_topic: str
+    sub_topic: str
+    exploration_min: float = 0.0
+    media_min: float = 0.0
+    footprints: int = 0
+    chat_turns: int = 0
+    production_min: float = 0.0
+    commits: int = 0
+    notes_created: int = 0
+    notes_enriched: int = 0
+    notes_min: float = 0.0
+    chars_written: int = 0
+    consumption_min: float = 0.0
+    crystallization_min: float = 0.0
+    ratio: float = Field(default=0.0, description="Part cristallisée : sortie / (entrée + sortie)")
+    quadrant: str = "veille"
+
+
+def build_crystallization_matrix(
+    activity_rows: Iterable[Dict[str, Any]],
+    footprint_rows: Iterable[Dict[str, Any]] = (),
+    chat_rows: Iterable[Dict[str, Any]] = (),
+    commit_rows: Iterable[Dict[str, Any]] = (),
+    note_rows: Iterable[Dict[str, Any]] = (),
+) -> List[CrystallizationRow]:
+    """
+    Par (pilier, sous-domaine) : entrées = exploration + média + empreintes + réponses d'IA lues ;
+    sorties = production active + commits + fiches créées/enrichies + caractères écrits.
+    Quadrant : volume au-dessus ou en dessous de la médiane, part cristallisée au-dessus ou en dessous de 50 %.
+    """
+    table: Dict[tuple, CrystallizationRow] = {}
+
+    def row_for(macro: Optional[str], sub: Optional[str]) -> CrystallizationRow:
+        key = (macro or UNCLASSIFIED_TOPIC, sub or NO_SUB_TOPIC)
+        if key not in table:
+            table[key] = CrystallizationRow(macro_topic=key[0], sub_topic=key[1])
+        return table[key]
+
+    for r in activity_rows:
+        target = row_for(r.get("semantic_topic"), r.get("sub_topic"))
+        minutes = float(r.get("total_sec") or 0) / 60.0
+        mode = normalize_cognitive_mode(r.get("cognitive_mode"))
+        if mode == "exploration":
+            target.exploration_min += minutes
+        elif mode == "media":
+            target.media_min += minutes
+        elif mode == "production" and r.get("active_input"):
+            target.production_min += minutes
+    for r in footprint_rows:
+        row_for(r.get("semantic_topic"), r.get("sub_topic")).footprints += int(r.get("n") or 0)
+    for r in chat_rows:
+        target = row_for(r.get("semantic_topic"), r.get("sub_topic"))
+        target.chat_turns += int(r.get("turns") or 0)
+        target.chars_written += int(r.get("chars") or 0)
+    for r in commit_rows:
+        row_for(r.get("semantic_topic"), r.get("sub_topic")).commits += int(r.get("n") or 0)
+    for r in note_rows:
+        target = row_for(r.get("semantic_topic"), r.get("sub_topic"))
+        if r.get("created_in_period"):
+            target.notes_created += 1
+            target.notes_min += min(NOTE_CREATED_MAX_MIN, float(r.get("minutes") or 0))
+        else:
+            target.notes_enriched += 1
+            target.notes_min += NOTE_ENRICHED_MIN
+
+    rows = list(table.values())
+    for r in rows:
+        r.consumption_min = round(
+            r.exploration_min + r.media_min + r.footprints * FOOTPRINT_INPUT_MIN + r.chat_turns * CHAT_TURN_INPUT_MIN, 1
+        )
+        r.crystallization_min = round(
+            r.production_min + r.commits * COMMIT_OUTPUT_MIN + r.notes_min + r.chars_written / CHARS_PER_OUTPUT_MIN, 1
+        )
+        total = r.consumption_min + r.crystallization_min
+        r.ratio = round(r.crystallization_min / total, 3) if total else 0.0
+        r.exploration_min, r.media_min, r.production_min, r.notes_min = (
+            round(r.exploration_min, 1), round(r.media_min, 1), round(r.production_min, 1), round(r.notes_min, 1)
+        )
+    rows = [r for r in rows if r.consumption_min + r.crystallization_min > 0]
+    volumes = sorted(r.consumption_min + r.crystallization_min for r in rows)
+    median = volumes[len(volumes) // 2] if volumes else 0.0
+    for r in rows:
+        high = (r.consumption_min + r.crystallization_min) >= median
+        r.quadrant = ("forge" if r.ratio >= 0.5 else "boulimie") if high else ("atelier" if r.ratio >= 0.5 else "veille")
+    return sorted(rows, key=lambda r: -(r.consumption_min + r.crystallization_min))
+
+
+# --- Cycles d'obsession -------------------------------------------------------
+
+CYCLE_MIN_DAILY_MIN = 10.0   # un jour compte comme actif à partir de 10 min d'intensité
+CYCLE_MAX_GAP_DAYS = 7       # au-delà de 7 jours sans activité, le cycle est terminé
+CYCLE_MIN_DAYS = 3           # un cycle doit couvrir au moins 3 jours actifs
+CYCLE_LAUNCH_DAYS = 5        # intensité de démarrage : moyenne des 5 premiers jours
+CURVE_BINS = 20
+
+
+
+def intensity_rows_by_level(
+    rows: Iterable[Dict[str, Any]], level: str = "sub_topic", alias_map: Optional[Dict[str, str]] = None
+) -> List[Dict[str, Any]]:
+    """Ramène les intensités quotidiennes au niveau suivi : sous-domaine, ou entité (minutes réparties)."""
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        macro = r.get("semantic_topic") or UNCLASSIFIED_TOPIC
+        minutes = float(r.get("minutes") or 0)
+        if macro == "A_Trier" or minutes <= 0:
+            continue
+        if level == "entity":
+            ents = canonical_entities(r.get("entities_json"), alias_map)
+            out += [{"key": e, "macro_topic": macro, "day": r["day"], "minutes": minutes / len(ents)} for e in ents]
+        elif r.get("sub_topic"):
+            out.append({"key": r["sub_topic"], "macro_topic": macro, "day": r["day"], "minutes": minutes})
+    return out
+
+class ObsessionCycle(BaseModel):
+    key: str
+    macro_topic: str
+    start: str
+    end: str
+    duration_days: int
+    active_days: int
+    total_min: float
+    peak_min: float
+    launch_intensity_min: float
+    ongoing: bool = False
+    position: Optional[float] = Field(default=None, description="Avancement du cycle en cours sur la durée-type (1.0 = durée médiane)")
+    phase: Optional[str] = None
+    expected_end: Optional[str] = None
+
+
+class ObsessionReport(BaseModel):
+    level: str
+    typical_duration_days: Optional[float] = None
+    typical_curve: List[float] = Field(default_factory=list, description="Intensité médiane normalisée (pic = 1) en 20 pas")
+    completed_cycles: int = 0
+    current: List[ObsessionCycle] = Field(default_factory=list)
+    history: List[ObsessionCycle] = Field(default_factory=list)
+    series: Dict[str, Dict[str, float]] = Field(default_factory=dict, description="Intensité quotidienne des cycles en cours")
+
+
+def _phase(position: float) -> str:
+    if position < 0.25:
+        return "lancement"
+    if position < 0.5:
+        return "croissance"
+    if position < 0.75:
+        return "plateau"
+    if position <= 1.0:
+        return "déclin attendu"
+    return "au-delà de la durée-type"
+
+
+def detect_obsession_cycles(
+    daily_rows: Iterable[Dict[str, Any]],
+    today: Optional[datetime] = None,
+    level: str = "sub_topic",
+    max_current: int = 8,
+) -> ObsessionReport:
+    """
+    Cycles d'obsession à partir d'une intensité quotidienne (minutes) par clé (sous-domaine ou
+    entité) : un cycle est une suite de jours actifs (>= 10 min) sans trou de plus de 7 jours.
+    La courbe-type personnelle est la médiane des cycles terminés, chacun ramené à 20 pas et à
+    son pic ; la durée-type est leur durée médiane. Les cycles en cours sont situés sur cette courbe.
+    """
+    import pandas as pd
+
+    today_d = (today or datetime.now()).date()
+    df = pd.DataFrame(list(daily_rows))
+    report = ObsessionReport(level=level)
+    if df.empty:
+        return report
+    df["day"] = pd.to_datetime(df["day"]).dt.date
+    df["minutes"] = df["minutes"].astype(float)
+    grouped = df.groupby(["key", "macro_topic", "day"], as_index=False)["minutes"].sum()
+
+    cycles: List[ObsessionCycle] = []
+    profiles: List[List[float]] = []
+    current_series: Dict[str, pd.Series] = {}
+    for (key, macro), part in grouped.groupby(["key", "macro_topic"]):
+        active = part[part["minutes"] >= CYCLE_MIN_DAILY_MIN].sort_values("day")
+        if active.empty:
+            continue
+        runs: List[pd.DataFrame] = []
+        start_idx = 0
+        days = list(active["day"])
+        for i in range(1, len(days) + 1):
+            if i == len(days) or (days[i] - days[i - 1]).days > CYCLE_MAX_GAP_DAYS:
+                runs.append(active.iloc[start_idx:i])
+                start_idx = i
+        for run in runs:
+            if len(run) < CYCLE_MIN_DAYS:
+                continue
+            first, last = run["day"].iloc[0], run["day"].iloc[-1]
+            full = run.set_index("day")["minutes"].reindex(pd.date_range(first, last).date, fill_value=0.0)
+            cycle = ObsessionCycle(
+                key=str(key), macro_topic=str(macro), start=first.isoformat(), end=last.isoformat(),
+                duration_days=(last - first).days + 1, active_days=len(run),
+                total_min=round(float(full.sum()), 1), peak_min=round(float(full.max()), 1),
+                launch_intensity_min=round(float(run["minutes"].iloc[:CYCLE_LAUNCH_DAYS].mean()), 1),
+                ongoing=(today_d - last).days <= CYCLE_MAX_GAP_DAYS,
+            )
+            cycles.append(cycle)
+            if cycle.ongoing:
+                current_series[f"{macro} / {key}"] = full
+            elif full.max() > 0:
+                values = (full / full.max()).tolist()
+                n = len(values)
+                profiles.append([values[min(n - 1, int(b * n / CURVE_BINS))] for b in range(CURVE_BINS)])
+
+    done = [c for c in cycles if not c.ongoing]
+    report.completed_cycles = len(done)
+    if done:
+        durations = sorted(c.duration_days for c in done)
+        report.typical_duration_days = float(pd.Series(durations).median())
+        report.typical_curve = [round(float(v), 3) for v in pd.DataFrame(profiles).median(axis=0).tolist()]
+    for c in cycles:
+        if c.ongoing and report.typical_duration_days:
+            elapsed = (today_d - date.fromisoformat(c.start)).days + 1
+            c.position = round(elapsed / report.typical_duration_days, 2)
+            c.phase = _phase(c.position)
+            c.expected_end = (date.fromisoformat(c.start) + timedelta(days=round(report.typical_duration_days) - 1)).isoformat()
+    ongoing = sorted((c for c in cycles if c.ongoing), key=lambda c: -c.total_min)[:max_current]
+    report.current = ongoing
+    report.history = sorted(done, key=lambda c: c.start, reverse=True)[:50]
+    keep = {f"{c.macro_topic} / {c.key}" for c in ongoing}
+    report.series = {
+        name: {d.isoformat(): round(float(v), 1) for d, v in s.items()} for name, s in current_series.items() if name in keep
+    }
+    return report

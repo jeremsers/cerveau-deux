@@ -11,7 +11,7 @@ import re
 import sqlite3
 import sys
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Set, Tuple, Union
 
@@ -1927,6 +1927,156 @@ class DBManager:
                 """
             )
             return [dict(r) for r in cur.fetchall()]
+
+    # ==========================================================================
+    # VISUALISATION MULTI-ÉCHELLE (v0.6.2)
+    # ==========================================================================
+
+    @staticmethod
+    def _since_clause(column: str, start: Optional[str], prefix: str = "AND") -> Tuple[str, List[Any]]:
+        return (f" {prefix} {column} >= ?", [start]) if start else ("", [])
+
+    def fetch_hierarchy_rows(self, start: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Durées d'activité classées, groupées par pilier, sous-domaine, entités et mode."""
+        clause, params = self._since_clause("timestamp_start", start)
+        with self.get_ro_connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT semantic_topic, sub_topic, entities_json, cognitive_mode, SUM(duration_sec) AS total_sec
+                FROM raw_activity WHERE processed = 1{clause}
+                GROUP BY semantic_topic, sub_topic, entities_json, cognitive_mode;
+                """,
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    @staticmethod
+    def _session_macro(topics_json: Optional[str]) -> Optional[str]:
+        try:
+            return (json.loads(topics_json or "[]") or [None])[0]
+        except (TypeError, ValueError):
+            return None
+
+    def fetch_crystallization_sources(self, start: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+        """Entrées et sorties par (pilier, sous-domaine) : activité, empreintes, sessions, commits."""
+        act_clause, act_params = self._since_clause("timestamp_start", start)
+        fp_clause, fp_params = self._since_clause("timestamp", start)
+        chat_clause, chat_params = self._since_clause("timestamp_start", start, prefix="WHERE")
+        git_clause, git_params = self._since_clause("timestamp", start)
+        with self.get_ro_connection() as conn:
+            activity = conn.execute(
+                f"""
+                SELECT semantic_topic, sub_topic, cognitive_mode, active_input, SUM(duration_sec) AS total_sec
+                FROM raw_activity WHERE processed = 1{act_clause}
+                GROUP BY semantic_topic, sub_topic, cognitive_mode, active_input;
+                """,
+                act_params,
+            ).fetchall()
+            footprints = conn.execute(
+                f"""
+                SELECT semantic_topic, sub_topic, COUNT(*) AS n FROM historical_footprints
+                WHERE semantic_topic IS NOT NULL{fp_clause} GROUP BY semantic_topic, sub_topic;
+                """,
+                fp_params,
+            ).fetchall()
+            sessions = conn.execute(
+                f"SELECT extracted_topics_json, sub_topic, turn_count, user_char_count FROM chat_sessions{chat_clause};",
+                chat_params,
+            ).fetchall()
+            commits = conn.execute(
+                f"""
+                SELECT semantic_topic, sub_topic, COUNT(*) AS n FROM git_commits
+                WHERE is_me = 1{git_clause} GROUP BY semantic_topic, sub_topic;
+                """,
+                git_params,
+            ).fetchall()
+        chats: Dict[Tuple[Optional[str], Optional[str]], Dict[str, Any]] = {}
+        for s in sessions:
+            macro = self._session_macro(s["extracted_topics_json"])
+            if not macro:
+                continue
+            agg = chats.setdefault((macro, s["sub_topic"]), {"semantic_topic": macro, "sub_topic": s["sub_topic"], "turns": 0, "chars": 0})
+            agg["turns"] += int(s["turn_count"] or 0)
+            agg["chars"] += int(s["user_char_count"] or 0)
+        return {
+            "activity": [dict(r) for r in activity],
+            "footprints": [dict(r) for r in footprints],
+            "chats": list(chats.values()),
+            "commits": [dict(r) for r in commits],
+        }
+
+    def fetch_daily_intensity_rows(self, start: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Intensité quotidienne (minutes-équivalent) par pilier, sous-domaine et entités : activité
+        écran, empreintes Search/YouTube (2 min chacune), réponses d'IA lues (2 min chacune).
+        """
+        from src.utils.cognitive_metrics import CHAT_TURN_INPUT_MIN, FOOTPRINT_INPUT_MIN
+
+        act_clause, act_params = self._since_clause("timestamp_start", start)
+        fp_clause, fp_params = self._since_clause("timestamp", start)
+        chat_clause, chat_params = self._since_clause("timestamp_start", start)
+        with self.get_ro_connection() as conn:
+            rows = [dict(r) for r in conn.execute(
+                f"""
+                SELECT DATE(timestamp_start) AS day, semantic_topic, sub_topic, entities_json,
+                       SUM(duration_sec) / 60.0 AS minutes
+                FROM raw_activity WHERE processed = 1 AND semantic_topic IS NOT NULL{act_clause}
+                GROUP BY day, semantic_topic, sub_topic, entities_json;
+                """,
+                act_params,
+            ).fetchall()]
+            rows += [dict(r) for r in conn.execute(
+                f"""
+                SELECT DATE(timestamp) AS day, semantic_topic, sub_topic, entities_json, COUNT(*) * ? AS minutes
+                FROM historical_footprints WHERE semantic_topic IS NOT NULL{fp_clause}
+                GROUP BY day, semantic_topic, sub_topic, entities_json;
+                """,
+                [FOOTPRINT_INPUT_MIN, *fp_params],
+            ).fetchall()]
+            for s in conn.execute(
+                f"""
+                SELECT DATE(timestamp_start) AS day, extracted_topics_json, sub_topic, entities_json, turn_count
+                FROM chat_sessions WHERE sub_topic IS NOT NULL{chat_clause};
+                """,
+                chat_params,
+            ).fetchall():
+                macro = self._session_macro(s["extracted_topics_json"])
+                if macro:
+                    rows.append({
+                        "day": s["day"], "semantic_topic": macro, "sub_topic": s["sub_topic"],
+                        "entities_json": s["entities_json"], "minutes": float(s["turn_count"] or 0) * CHAT_TURN_INPUT_MIN,
+                    })
+        return rows
+
+    def get_unattributed_commits(self, limit: int = 2000) -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT repo_path, commit_hash, timestamp FROM git_commits WHERE semantic_topic IS NULL ORDER BY timestamp LIMIT ?;",
+                (limit,),
+            ).fetchall()]
+
+    def dominant_production_topic(self, end_ts: str, window_min: int = 60) -> Tuple[Optional[str], Optional[str]]:
+        """(pilier, sous-domaine) dominant de la production active dans les `window_min` minutes avant end_ts."""
+        end = datetime.strptime(str(end_ts)[:19], "%Y-%m-%d %H:%M:%S")
+        start = (end - timedelta(minutes=window_min)).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT semantic_topic, sub_topic, SUM(duration_sec) AS total FROM raw_activity
+                WHERE cognitive_mode = 'production' AND semantic_topic IS NOT NULL AND semantic_topic != 'A_Trier'
+                  AND timestamp_end >= ? AND timestamp_start <= ?
+                GROUP BY semantic_topic, sub_topic ORDER BY total DESC LIMIT 1;
+                """,
+                (start, end.strftime("%Y-%m-%d %H:%M:%S")),
+            ).fetchone()
+        return (row[0], row[1]) if row else (None, None)
+
+    def set_commit_topic(self, repo_path: str, commit_hash: str, macro_topic: str, sub_topic: Optional[str]) -> None:
+        with self.get_connection() as conn:
+            conn.execute(
+                "UPDATE git_commits SET semantic_topic = ?, sub_topic = ? WHERE repo_path = ? AND commit_hash = ?;",
+                (macro_topic, sub_topic, repo_path, commit_hash),
+            )
 
     def fetch_archaeology_sessions(self) -> List[Dict[str, Any]]:
         """Charge les sessions Gemini pour l'analyse archéologique temporelle."""

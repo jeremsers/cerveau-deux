@@ -135,4 +135,19 @@ def collect_git_commits(db: DBManager, now: Optional[datetime] = None) -> Dict[s
         stats["repos"] += 1
     if stats["new_commits"]:
         logger.info("Historique Git : %d nouveau(x) commit(s) sur %d dépôt(s).", stats["new_commits"], stats["repos"])
+    stats["attributed"] = attribute_commits_to_topics(db)
     return stats
+
+
+def attribute_commits_to_topics(db: DBManager, window_min: int = 60) -> int:
+    """
+    Rattache chaque commit au pilier et au sous-domaine dominants de la production active dans
+    l'heure qui le précède (v0.6.2). Sans activité correspondante (historique antérieur au démon),
+    le commit est rangé « A_Trier » pour ne pas être réexaminé chaque nuit.
+    """
+    attributed = 0
+    for c in db.get_unattributed_commits():
+        macro, sub = db.dominant_production_topic(c["timestamp"], window_min=window_min)
+        db.set_commit_topic(c["repo_path"], c["commit_hash"], macro or "A_Trier", sub if macro else None)
+        attributed += 1 if macro else 0
+    return attributed

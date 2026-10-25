@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -45,11 +45,22 @@ from src.database.graph_rag import HybridGraphRAG, extract_wikilinks
 from src.llm.ollama_client import HardwareProbe, VRAMBusyError, llm_client
 from src.utils.markdown_io import parse_concept_file
 from src.utils.cognitive_metrics import (
+    CHARS_PER_OUTPUT_MIN,
+    CHAT_TURN_INPUT_MIN,
+    COMMIT_OUTPUT_MIN,
+    FOOTPRINT_INPUT_MIN,
     HYPERFOCUS_TUNNEL_MIN_SEC,
+    NOTE_CREATED_MAX_MIN,
+    NOTE_ENRICHED_MIN,
+    QUADRANTS,
+    build_crystallization_matrix,
     build_daily_kpis,
+    build_topic_hierarchy,
     compute_drift_status,
     compute_focus_tunnels,
+    detect_obsession_cycles,
     diagnose_circadian,
+    intensity_rows_by_level,
 )
 from src.utils.local_auth import TOKEN_HEADER, get_local_token, token_matches
 from src.utils.path_safety import UnsafePathError, resolve_within
@@ -337,6 +348,73 @@ def get_telemetry_treemap() -> List[Dict[str, Any]]:
         r["cognitive_mode"] = normalize_cognitive_mode(r.get("cognitive_mode"))
         r["semantic_topic"] = r.get("semantic_topic") or "Non_Classe"
     return rows
+
+
+def _period_start(days: Optional[int]) -> Optional[str]:
+    """Début de période « il y a N jours » (minuit), ou None pour tout l'historique."""
+    if not days:
+        return None
+    return (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d 00:00:00")
+
+
+def _concept_note_rows(start: Optional[str]) -> List[Dict[str, Any]]:
+    """Fiches de 02_Concepts/ créées ou enrichies depuis `start`, avec leur pilier et sous-domaine (v0.6.2)."""
+    start_day = start[:10] if start else ""
+    rows: List[Dict[str, Any]] = []
+    for path in settings.CONCEPTS_DIR.glob("*.md"):
+        try:
+            fm = parse_concept_file(path).frontmatter
+        except Exception:
+            continue
+        if (fm.updated_at or fm.created_at or "") < start_day:
+            continue
+        rows.append({
+            "semantic_topic": fm.semantic_topic,
+            "sub_topic": (fm.model_extra or {}).get("sub_topic"),
+            "created_in_period": (fm.created_at or "") >= start_day,
+            "minutes": fm.total_time_invested_min,
+        })
+    return rows
+
+
+@app.get("/api/telemetry/hierarchy")
+def get_telemetry_hierarchy(days: Optional[int] = Query(None, ge=1, le=3650)) -> Dict[str, Any]:
+    """Hiérarchie Pilier → Sous-domaine → Entité → Mode (minutes), pour le sunburst multi-échelle."""
+    db = _get_read_db()
+    nodes = build_topic_hierarchy(db.fetch_hierarchy_rows(_period_start(days)), db.entity_alias_map())
+    return {"days": days, "nodes": [n.model_dump() for n in nodes]}
+
+
+@app.get("/api/telemetry/crystallization")
+def get_telemetry_crystallization(days: Optional[int] = Query(30, ge=1, le=3650)) -> Dict[str, Any]:
+    """Matrice Consommation vs Cristallisation par sous-domaine sur la période."""
+    db = _get_read_db()
+    start = _period_start(days)
+    sources = db.fetch_crystallization_sources(start)
+    rows = build_crystallization_matrix(
+        sources["activity"], sources["footprints"], sources["chats"], sources["commits"], _concept_note_rows(start)
+    )
+    return {
+        "days": days,
+        "rows": [r.model_dump() for r in rows],
+        "quadrants": QUADRANTS,
+        "weights": {
+            "footprint_input_min": FOOTPRINT_INPUT_MIN,
+            "chat_turn_input_min": CHAT_TURN_INPUT_MIN,
+            "commit_output_min": COMMIT_OUTPUT_MIN,
+            "note_created_max_min": NOTE_CREATED_MAX_MIN,
+            "note_enriched_min": NOTE_ENRICHED_MIN,
+            "chars_per_output_min": CHARS_PER_OUTPUT_MIN,
+        },
+    }
+
+
+@app.get("/api/telemetry/obsessions")
+def get_telemetry_obsessions(level: str = Query("sub_topic", pattern="^(sub_topic|entity)$")) -> Dict[str, Any]:
+    """Cycles d'obsession par sous-domaine ou entité, courbe-type personnelle et position des cycles en cours."""
+    db = _get_read_db()
+    rows = intensity_rows_by_level(db.fetch_daily_intensity_rows(), level, db.entity_alias_map())
+    return detect_obsession_cycles(rows, level=level).model_dump()
 
 
 @app.get("/api/telemetry/archaeology")
