@@ -1131,6 +1131,12 @@ class NightConsolidator:
         # Passe 1 : Vision & Tagging
         classified_count = self.run_pass_1_vision_and_tagging()
 
+        # Engagements et surlignages de l'extension rattachés aux fenêtres de navigateur (v0.7.0)
+        try:
+            self.db.link_web_rows_to_activities()
+        except Exception as web_exc:
+            logger.warning("Avertissement rattachement des captures navigateur : %s", web_exc)
+
         # Identification des dates à traiter
         pending_llm_dates = self._load_pending_llm_dates()
         if target_date:

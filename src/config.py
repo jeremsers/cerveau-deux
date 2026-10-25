@@ -432,6 +432,11 @@ class Settings(BaseModel):
     BROWSER_RECEIVER_MAX_BODY_BYTES: int = Field(
         default_factory=lambda: int(os.getenv("BROWSER_RECEIVER_MAX_BODY_BYTES", str(512 * 1024)))
     )
+    # Capture étendue de l'extension (v0.7.0) : surlignages et engagement réel
+    WEB_HIGHLIGHT_MAX_CHARS: int = Field(default_factory=lambda: int(os.getenv("WEB_HIGHLIGHT_MAX_CHARS", "2000")))
+    WEB_HIGHLIGHT_HOLD_MS: int = Field(default_factory=lambda: int(os.getenv("WEB_HIGHLIGHT_HOLD_MS", "2000")))
+    WEB_ENGAGEMENT_FLUSH_SEC: int = Field(default_factory=lambda: int(os.getenv("WEB_ENGAGEMENT_FLUSH_SEC", "60")))
+    WEB_ENGAGEMENT_IDLE_SEC: int = Field(default_factory=lambda: int(os.getenv("WEB_ENGAGEMENT_IDLE_SEC", "90")))
 
     # --- Compilation Google Drive : catégories jamais exportées (v0.5.2, D6) ---
     DRIVE_EXCLUDED_TOPICS: List[str] = Field(

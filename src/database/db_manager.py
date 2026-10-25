@@ -496,6 +496,47 @@ class DBManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_git_commits_ts ON git_commits(timestamp);")
             conn.execute("PRAGMA user_version = 5;")
 
+        if version < 6:
+            # Extension « omnisciente » (v0.7.0) : engagement réel par page et surlignages
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS web_engagement (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    page_session_id TEXT NOT NULL UNIQUE,
+                    url TEXT NOT NULL,
+                    domain TEXT,
+                    title TEXT,
+                    started_at DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    active_sec INTEGER NOT NULL DEFAULT 0,
+                    max_scroll_pct REAL NOT NULL DEFAULT 0,
+                    scroll_speed_px_s REAL NOT NULL DEFAULT 0,
+                    raw_activity_id INTEGER
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_web_engagement_started ON web_engagement(started_at);")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS web_highlights (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp DATETIME NOT NULL,
+                    url TEXT NOT NULL,
+                    domain TEXT,
+                    title TEXT,
+                    text TEXT NOT NULL,
+                    context TEXT,
+                    trigger TEXT NOT NULL DEFAULT 'hold',
+                    text_hash TEXT NOT NULL,
+                    page_session_id TEXT,
+                    raw_activity_id INTEGER,
+                    UNIQUE (url, text_hash)
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_web_highlights_ts ON web_highlights(timestamp);")
+            conn.execute("PRAGMA user_version = 6;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -1927,6 +1968,112 @@ class DBManager:
                 """
             )
             return [dict(r) for r in cur.fetchall()]
+
+    # ==========================================================================
+    # EXTENSION NAVIGATEUR : ENGAGEMENT & SURLIGNAGES (v0.7.0)
+    # ==========================================================================
+
+    def upsert_web_engagement(
+        self,
+        page_session_id: str,
+        url: str,
+        domain: str,
+        title: str,
+        active_sec: int,
+        max_scroll_pct: float,
+        scroll_speed_px_s: float,
+        seen_at: Optional[datetime] = None,
+    ) -> None:
+        """
+        Engagement cumulé d'une visite de page (une ligne par page_session_id) : l'extension renvoie
+        des totaux, seuls les maxima sont retenus pour qu'un envoi rejoué ou désordonné ne régresse pas.
+        """
+        ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO web_engagement (page_session_id, url, domain, title, started_at, last_seen,
+                    active_sec, max_scroll_pct, scroll_speed_px_s)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(page_session_id) DO UPDATE SET
+                    last_seen = excluded.last_seen,
+                    title = COALESCE(NULLIF(excluded.title, ''), title),
+                    active_sec = MAX(active_sec, excluded.active_sec),
+                    max_scroll_pct = MAX(max_scroll_pct, excluded.max_scroll_pct),
+                    scroll_speed_px_s = excluded.scroll_speed_px_s;
+                """,
+                (page_session_id, url, domain, title, ts, ts, active_sec, max_scroll_pct, scroll_speed_px_s),
+            )
+
+    def insert_web_highlight(
+        self,
+        url: str,
+        domain: str,
+        title: str,
+        text: str,
+        context: str,
+        trigger: str,
+        page_session_id: Optional[str] = None,
+        seen_at: Optional[datetime] = None,
+    ) -> bool:
+        """Enregistre un surlignage ; un même passage sur une même page n'est gardé qu'une fois."""
+        import hashlib
+
+        text_hash = hashlib.sha1(re.sub(r"\s+", " ", text).strip().lower().encode("utf-8")).hexdigest()
+        ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO web_highlights (timestamp, url, domain, title, text, context, trigger, text_hash, page_session_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (ts, url, domain, title, text, context, trigger, text_hash, page_session_id),
+            )
+            return cur.rowcount > 0
+
+    def get_web_engagement(self, day: Optional[str] = None) -> List[Dict[str, Any]]:
+        clause, params = ("WHERE DATE(started_at) = ?", [day]) if day else ("", [])
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                f"SELECT * FROM web_engagement {clause} ORDER BY started_at;", params
+            ).fetchall()]
+
+    def get_web_highlights(self, day: Optional[str] = None) -> List[Dict[str, Any]]:
+        clause, params = ("WHERE DATE(timestamp) = ?", [day]) if day else ("", [])
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                f"SELECT * FROM web_highlights {clause} ORDER BY timestamp;", params
+            ).fetchall()]
+
+    def link_web_rows_to_activities(self) -> int:
+        """
+        Rattache engagements et surlignages à la fenêtre de navigateur active au même moment
+        (raw_activity, exécutable navigateur ; l'URL identique est préférée). Retourne le nombre
+        de lignes rattachées.
+        """
+        from src.utils.privacy import is_browser_executable
+
+        linked = 0
+        with self.get_connection() as conn:
+            for table, ts_col in (("web_engagement", "started_at"), ("web_highlights", "timestamp")):
+                pending = conn.execute(
+                    f"SELECT id, {ts_col} AS ts, url FROM {table} WHERE raw_activity_id IS NULL;"
+                ).fetchall()
+                for row in pending:
+                    candidates = conn.execute(
+                        """
+                        SELECT id, executable, url_or_path FROM raw_activity
+                        WHERE timestamp_start <= ? AND timestamp_end >= ? ORDER BY timestamp_start DESC;
+                        """,
+                        (row["ts"], row["ts"]),
+                    ).fetchall()
+                    browsers = [c for c in candidates if is_browser_executable(c["executable"])]
+                    if not browsers:
+                        continue
+                    best = next((c for c in browsers if c["url_or_path"] == row["url"]), browsers[0])
+                    conn.execute(f"UPDATE {table} SET raw_activity_id = ? WHERE id = ?;", (best["id"], row["id"]))
+                    linked += 1
+        return linked
 
     # ==========================================================================
     # VISUALISATION MULTI-ÉCHELLE (v0.6.2)

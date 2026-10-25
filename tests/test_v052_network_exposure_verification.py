@@ -160,10 +160,16 @@ def test_d4_receiver_requires_extension_token(exo_env):
 
 
 def test_e6_content_script_limited_to_ai_platforms():
+    """
+    v0.7.0 : le script des échanges IA reste limité aux trois plateformes ; le script de capture
+    étendue est injecté sur les pages http(s) mais inerte sans feu vert (tests v0.7.0).
+    """
     manifest = json.loads((_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    matches = [m for cs in manifest["content_scripts"] for m in cs["matches"]]
-    assert "<all_urls>" not in matches
-    assert all(any(d in m for d in ("gemini.google.com", "claude.ai", "chatgpt.com", "chat.openai.com")) for m in matches)
+    by_script = {cs["js"][0]: cs["matches"] for cs in manifest["content_scripts"]}
+    assert set(by_script) == {"content_script.js", "capture_script.js"}
+    assert all(any(d in m for d in ("gemini.google.com", "claude.ai", "chatgpt.com", "chat.openai.com")) for m in by_script["content_script.js"])
+    assert "<all_urls>" not in by_script["capture_script.js"] and "file:///*" not in by_script["capture_script.js"]
+    assert manifest["incognito"] == "not_allowed"
 
 
 # ==============================================================================

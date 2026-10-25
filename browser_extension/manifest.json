@@ -1,11 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Exocortex Cognitive Telemetry Connector",
-  "version": "0.5.5",
-  "description": "Capteur passif d'onglets actifs et des échanges IA (Gemini, Claude, ChatGPT) pour l'Exocortex local.",
+  "version": "0.7.0",
+  "description": "Capteur local de l'Exocortex : onglets actifs, échanges IA et, sur activation, engagement de lecture et surlignages.",
   "permissions": [
     "tabs",
-    "activeTab"
+    "activeTab",
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "http://127.0.0.1:8502/*",
@@ -14,6 +16,11 @@
     "https://chatgpt.com/*",
     "https://chat.openai.com/*"
   ],
+  "incognito": "not_allowed",
+  "action": {
+    "default_title": "Exocortex : capture",
+    "default_popup": "popup.html"
+  },
   "background": {
     "service_worker": "background.js"
   },
@@ -26,6 +33,12 @@
         "https://chat.openai.com/*"
       ],
       "js": ["content_script.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["http://127.0.0.1/*", "http://localhost/*"],
+      "js": ["capture_script.js"],
       "run_at": "document_idle"
     }
   ]

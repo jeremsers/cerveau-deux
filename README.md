@@ -45,7 +45,7 @@ cerveau-deux/
 ├── start_web_center.bat             # Command Center Web seul
 ├── stop_exocortex.bat               # Arrêt propre (démons, serveur web, Streamlit)
 ├── requirements.txt · .env.example
-├── browser_extension/               # Extension Chrome/Edge MV3 (onglets actifs, chats IA)
+├── browser_extension/               # Extension Chrome/Edge MV3 (onglets, chats IA, capture étendue sur activation)
 ├── src/
 │   ├── config.py                    # Réglages Pydantic, taxonomie fermée, vocabulaires partagés
 │   ├── api/server.py                # API FastAPI + service du Command Center
@@ -114,7 +114,12 @@ HIPPOCAMPUS_HOTKEY=<ctrl>+<alt>+<space>
 ```
 
 ### 5. Extension navigateur
-Chargez `browser_extension/` comme extension non empaquetée (`chrome://extensions`, mode développeur). Elle n'est injectée que sur Gemini, Claude et ChatGPT ; elle s'authentifie auprès du récepteur local avec un jeton obtenu automatiquement.
+Chargez `browser_extension/` comme extension non empaquetée (`chrome://extensions`, mode développeur). Elle s'authentifie auprès du récepteur local avec un jeton obtenu automatiquement.
+
+- **Par défaut** : onglet actif (URL nettoyée, titre) et échanges sur Gemini, Claude et ChatGPT.
+- **Capture étendue** (v0.7.0, désactivée par défaut) : à activer dans la fenêtre de l'extension (icône de la barre d'outils, badge `ON`). Elle mesure l'engagement réel de lecture (temps au premier plan, défilement) et garde les passages sélectionnés plus de 2 s ou copiés. Le script est injecté sur les pages http(s) mais reste inerte tant que la capture n'est pas activée.
+- **Pause 1 h** (badge `II`) : suspend toute la télémétrie de l'extension.
+- Jamais de capture en navigation privée (`incognito: not_allowed`), sur les domaines sensibles ni sur les pages dont le titre contient un terme de la liste noire : la liste est servie par le récepteur et appliquée avant tout envoi, puis contrôlée de nouveau à la réception.
 
 ---
 

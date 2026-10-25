@@ -3,17 +3,22 @@ Récepteur Télémétrique Local HTTP (Module 2 - v0.3.5 / EXO-011).
 Serveur HTTP léger (ThreadingHTTPServer) écoutant exclusivement sur 127.0.0.1:8502 (ou port dynamique).
 Reçoit la télémétrie des onglets actifs et les échanges avec les LLMs (Gemini, Claude, ChatGPT)
 depuis l'extension navigateur sans aucun surcoût VRAM (0 Mo VRAM).
+
+v0.7.0 : configuration servie à l'extension (liste noire), engagement réel par page et surlignages,
+reçus seulement quand l'utilisateur a activé la capture étendue dans l'extension.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
 
 from src.config import settings
 from src.daemons.git_ide_probe import sanitize_url
@@ -42,6 +47,34 @@ def is_payload_blacklisted(*texts: Optional[str], urls: Tuple[Optional[str], ...
 
 def _is_extension_origin(origin: Optional[str]) -> bool:
     return bool(origin) and origin.startswith(EXTENSION_ORIGIN_PREFIXES)
+
+
+PAGE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+HIGHLIGHT_TRIGGERS = {"hold", "copy"}
+
+
+def _http_url(value: Any) -> Optional[str]:
+    """URL http(s) nettoyée (paramètres de pistage retirés), ou None."""
+    url = str(value or "").strip()
+    return sanitize_url(url) if url.lower().startswith(("http://", "https://")) else None
+
+
+def _bounded_number(value: Any, low: float, high: float) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if low <= value <= high else None
+
+
+def extension_config() -> Dict[str, Any]:
+    """Configuration servie à l'extension : liste noire appliquée AVANT toute capture, et réglages."""
+    return {
+        "sensitive_domains": list(settings.SENSITIVE_DOMAINS),
+        "title_blacklist": list(settings.TITLE_BLACKLIST),
+        "highlight_max_chars": settings.WEB_HIGHLIGHT_MAX_CHARS,
+        "highlight_hold_ms": settings.WEB_HIGHLIGHT_HOLD_MS,
+        "engagement_flush_sec": settings.WEB_ENGAGEMENT_FLUSH_SEC,
+        "engagement_idle_sec": settings.WEB_ENGAGEMENT_IDLE_SEC,
+    }
 
 
 class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
@@ -74,7 +107,16 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        """GET /auth/token : remet le jeton partagé à l'extension (origine d'extension uniquement)."""
+        """
+        GET /auth/token : remet le jeton partagé à l'extension (origine d'extension uniquement).
+        GET /config : liste noire et réglages de capture (jeton requis, v0.7.0).
+        """
+        if self.path == "/config":
+            if not token_matches("browser_receiver", self.headers.get(TOKEN_HEADER)):
+                self._send_json_error(HTTPStatus.UNAUTHORIZED, "Jeton local manquant ou invalide")
+                return
+            self._send_json_response(HTTPStatus.OK, extension_config())
+            return
         if self.path != "/auth/token":
             self._send_json_error(HTTPStatus.NOT_FOUND, f"Route inconnue : {self.path}")
             return
@@ -115,12 +157,73 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
             self._send_json_error(HTTPStatus.BAD_REQUEST, f"JSON invalide : {exc}")
             return
 
-        if self.path == "/telemetry/tab":
-            self._handle_tab_telemetry(data)
-        elif self.path == "/telemetry/chat_turn":
-            self._handle_chat_turn(data)
+        if not isinstance(data, dict):
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Objet JSON attendu")
+            return
+
+        routes = {
+            "/telemetry/tab": self._handle_tab_telemetry,
+            "/telemetry/chat_turn": self._handle_chat_turn,
+            "/telemetry/engagement": self._handle_engagement,
+            "/telemetry/highlight": self._handle_highlight,
+        }
+        handler = routes.get(self.path)
+        if handler:
+            handler(data)
         else:
             self._send_json_error(HTTPStatus.NOT_FOUND, f"Route inconnue : {self.path}")
+
+    def _reject_silently(self, reason: str) -> None:
+        """Rejet de confidentialité : 204 No Content, rien n'est écrit ni gardé en mémoire."""
+        logger.info("Capture rejetée par la liste noire de confidentialité (%s).", reason)
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.end_headers()
+
+    def _handle_engagement(self, data: Dict[str, Any]) -> None:
+        """
+        Gère POST /telemetry/engagement (v0.7.0) : totaux d'une visite de page.
+        Payload : {"page_session_id", "url", "title", "active_sec", "max_scroll_pct", "scroll_speed_px_s"}
+        """
+        page_session_id = str(data.get("page_session_id") or "")
+        url = _http_url(data.get("url"))
+        title = str(data.get("title") or "").strip()[:300]
+        active_sec = _bounded_number(data.get("active_sec"), 0, 86400)
+        scroll = _bounded_number(data.get("max_scroll_pct"), 0, 100)
+        speed = _bounded_number(data.get("scroll_speed_px_s", 0), 0, 1_000_000)
+        if not PAGE_SESSION_ID_RE.match(page_session_id) or not url or None in (active_sec, scroll, speed):
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Engagement invalide")
+            return
+        domain = urlparse(url).hostname or ""
+        if is_payload_blacklisted(title, urls=(url, domain)):
+            self._reject_silently(domain)
+            return
+        self.server.db.upsert_web_engagement(page_session_id, url, domain, title, int(active_sec), scroll, speed)
+        self._send_json_response(HTTPStatus.OK, {"status": "ok"})
+
+    def _handle_highlight(self, data: Dict[str, Any]) -> None:
+        """
+        Gère POST /telemetry/highlight (v0.7.0) : passage sélectionné plus de 2 s ou copié.
+        Payload : {"url", "title", "text", "context", "trigger": "hold"|"copy", "page_session_id"}
+        """
+        url = _http_url(data.get("url"))
+        title = str(data.get("title") or "").strip()[:300]
+        limit = settings.WEB_HIGHLIGHT_MAX_CHARS
+        text = re.sub(r"\s+", " ", str(data.get("text") or "")).strip()[:limit]
+        context = re.sub(r"\s+", " ", str(data.get("context") or "")).strip()[:limit]
+        trigger = str(data.get("trigger") or "hold")
+        page_session_id = str(data.get("page_session_id") or "") or None
+        if not url or len(text) < 3 or trigger not in HIGHLIGHT_TRIGGERS:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Surlignage invalide")
+            return
+        if page_session_id and not PAGE_SESSION_ID_RE.match(page_session_id):
+            page_session_id = None
+        domain = urlparse(url).hostname or ""
+        if is_payload_blacklisted(title, text, context, urls=(url, domain)) or contains_secret_disclosure(text, context):
+            self._reject_silently(domain)
+            return
+        created = self.server.db.insert_web_highlight(url, domain, title, text, context, trigger, page_session_id)
+        self._send_json_response(HTTPStatus.OK, {"status": "ok", "created": created})
 
     def _handle_tab_telemetry(self, data: Dict[str, Any]) -> None:
         """

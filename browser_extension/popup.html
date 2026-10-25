@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Exocortex</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; margin: 0; width: 290px; background: #0b1120; color: #e2e8f0; }
+    main { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    h1 { font-size: 14px; margin: 0; color: #38bdf8; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .status { padding: 8px 10px; border-radius: 6px; background: #111827; border: 1px solid #1f2937; }
+    .status.on { border-color: #0e7490; color: #67e8f9; }
+    .status.paused { border-color: #b45309; color: #fbbf24; }
+    button { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; cursor: pointer; }
+    button:hover { background: #334155; }
+    p.note { margin: 0; font-size: 11px; color: #94a3b8; line-height: 1.45; }
+    label { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Exocortex — capture</h1>
+    <div id="status" class="status">…</div>
+    <div class="row">
+      <label for="capture-toggle">Capture étendue (lecture, surlignages)</label>
+      <input type="checkbox" id="capture-toggle">
+    </div>
+    <div class="row">
+      <button id="pause-btn" type="button">Pause 1 h</button>
+      <button id="resume-btn" type="button">Reprendre</button>
+    </div>
+    <p class="note">La pause suspend toute la télémétrie de l'extension (onglets, échanges IA, capture étendue).
+      Jamais de capture en navigation privée, sur les domaines sensibles ni sur les pages dont le titre
+      contient un terme de la liste noire. Tout reste sur cette machine (127.0.0.1).</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
