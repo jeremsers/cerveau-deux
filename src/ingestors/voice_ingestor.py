@@ -111,8 +111,12 @@ class VoiceIngestor:
         except Exception:
             return datetime.now()
 
-    def transcribe_audio(self, audio_path: Path) -> str:
-        """Transcrit un mémo audio (0 Mo VRAM - CPU int8 ou transcripteur injecté)."""
+    def transcribe_audio(self, audio_path: Path) -> Optional[str]:
+        """
+        Transcrit un mémo audio (0 Mo VRAM - CPU int8 ou transcripteur injecté). Retourne None si la
+        transcription est impossible (faster-whisper absent, erreur) : le mémo reste alors dans la boîte
+        d'entrée au lieu d'être « distillé » à partir d'un message d'erreur (v0.9.3, I10).
+        """
         if self.transcriber is not None:
             return self.transcriber(audio_path)
 
@@ -127,13 +131,13 @@ class VoiceIngestor:
             return text
         except ImportError:
             logger.warning(
-                "faster-whisper n'est pas installé. Fallback déterministe pour %s.",
+                "faster-whisper n'est pas installé : %s reste dans voice_inbox/ (pip install faster-whisper).",
                 audio_path.name,
             )
-            return f"(Transcription audio non disponible pour {audio_path.name})"
+            return None
         except Exception as exc:
-            logger.error("Erreur de transcription audio pour %s : %s", audio_path.name, exc)
-            return f"(Échec de transcription pour {audio_path.name} : {exc})"
+            logger.error("Erreur de transcription audio pour %s : %s (mémo laissé dans la boîte)", audio_path.name, exc)
+            return None
 
     def distill_memo(
         self,
@@ -196,12 +200,13 @@ class VoiceIngestor:
         logger.info("Traitement du mémo vocal : %s", audio_path.name)
         dt = self.extract_file_datetime(audio_path)
         date_str = dt.strftime("%Y-%m-%d")
-        ts_str = dt.strftime("%Y-%m-%d %H:%M:%S")
 
         session_id = f"voice_{dt.strftime('%Y%m%d_%H%M%S')}_{_slugify(audio_path.stem)[:16]}"
 
-        # 1. Transcription (0 Mo VRAM)
-        transcription = self.transcribe_audio(audio_path)
+        # 1. Transcription (0 Mo VRAM) : sans texte réel, ni session ni fiche, l'audio attend (I10)
+        transcription = (self.transcribe_audio(audio_path) or "").strip()
+        if not transcription:
+            return None
         u_chars = len(transcription)
 
         # 2. Persistance dans SQLite (chat_sessions & chat_messages)
@@ -303,9 +308,10 @@ class VoiceIngestor:
         """Parcourt le dossier voice_inbox/ et traite tous les mémos vocaux en attente."""
         created_notes: List[Path] = []
         errors: List[str] = []
+        pending: List[str] = []
 
         if not self.inbox_dir.exists():
-            return {"processed_count": 0, "created_notes": [], "errors": []}
+            return {"processed_count": 0, "created_notes": [], "errors": [], "pending": []}
 
         audio_files = [
             f for f in sorted(self.inbox_dir.iterdir())
@@ -319,6 +325,8 @@ class VoiceIngestor:
                 res = self.process_file(audio_file)
                 if res:
                     created_notes.append(res)
+                else:
+                    pending.append(audio_file.name)
             except Exception as exc:
                 logger.error("Erreur traitement %s : %s", audio_file.name, exc)
                 errors.append(f"{audio_file.name}: {exc}")
@@ -327,5 +335,7 @@ class VoiceIngestor:
             "processed_count": len(created_notes),
             "created_notes": created_notes,
             "errors": errors,
+            # Mémos sans transcription possible, laissés dans voice_inbox/ (v0.9.3)
+            "pending": pending,
         }
 

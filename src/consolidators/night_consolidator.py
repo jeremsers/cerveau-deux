@@ -37,7 +37,7 @@ from src.database.db_manager import (
 )
 from src.database.vector_store import vector_store
 from src.consolidators.drive_compiler import DriveCompiler
-from src.llm.ollama_client import HardwareProbe, VRAMBusyError, VRAMInsufficientError, llm_client
+from src.llm.ollama_client import HardwareProbe, InterProcessVRAMLock, VRAMBusyError, VRAMInsufficientError, llm_client
 from src.llm.prompts import (
     SYSTEM_PROMPT_ANTI_WIKIPEDIA,
     PROMPT_STRICT_TAXONOMY_RULE,
@@ -54,6 +54,7 @@ from src.utils.markdown_io import (
     ParsedConceptNote,
     parse_concept_file,
     parse_concept_string,
+    screen_time_dates,
     strip_llm_callouts,
     taxonomy_frontmatter,
     write_concept_file,
@@ -193,6 +194,36 @@ def heuristic_fallback_classification(
     return fallback_tag, mode
 
 
+class ConsolidationRunningError(RuntimeError):
+    """Levée quand une autre consolidation (autre processus ou autre fil) est déjà en cours (v0.9.3, I6)."""
+
+
+_consolidation_locks: Dict[str, InterProcessVRAMLock] = {}
+
+
+def _consolidation_lock() -> InterProcessVRAMLock:
+    """Verrou fichier `_System_Buffer/consolidation.lock`, exclusif entre processus et entre fils."""
+    path = settings.SYSTEM_BUFFER_DIR / "consolidation.lock"
+    return _consolidation_locks.setdefault(str(path), InterProcessVRAMLock(path))
+
+
+def is_consolidation_running() -> bool:
+    """Vrai si une consolidation détient le verrou (dans un autre fil ou un autre processus)."""
+    lock = _consolidation_lock()
+    try:
+        lock.acquire(timeout=0)
+    except VRAMBusyError:
+        return True
+    lock.release()
+    return False
+
+
+def _is_fallback_note(note: ParsedConceptNote, topic_name: str, date_str: str) -> bool:
+    """Fiche nocturne écrite sans LLM (marquée depuis v0.9.3, reconnue à son titre auparavant)."""
+    extra = note.frontmatter.model_extra or {}
+    return extra.get("synthesis") == "fallback" or note.frontmatter.title == f"{topic_name.replace('_', ' ')} - Travaux du {date_str}"
+
+
 # ==============================================================================
 # LE CONSOLIDATEUR NOCTURNE
 # ==============================================================================
@@ -260,15 +291,24 @@ class NightConsolidator:
         # Vision (C5) : un modèle créé sans projecteur multimodal (mmproj) ne lit pas les images.
         # Ollama le déclare dans ses capacités ; dans ce cas les captures sont libérées sans analyse
         # (au lieu de s'accumuler) et l'avertissement indique comment rétablir la vision.
+        # Ollama éteint (v0.9.3, I5) : la capacité vision est inconnue, les captures attendent la nuit
+        # suivante au lieu d'être détruites avec un résumé factice « [Capture …] ». Au-delà de
+        # SCREEN_VISION_MAX_WAIT_DAYS, elles sont libérées sans analyse pour que leurs activités soient classées.
+        ollama_up = not self.cpu_only and llm_client.is_alive()
         use_vision = llm_client.supports(settings.MODEL_FAST_VISION, "vision") is not False
-        if not self.cpu_only and not use_vision:
+        if not self.cpu_only and not ollama_up:
+            released = self._release_stale_screenshots()
+            logger.warning(
+                "Ollama injoignable : passe vision reportée (%d capture(s) trop ancienne(s) libérée(s) sans analyse).", released
+            )
+        if ollama_up and not use_vision:
             logger.warning(
                 "Le modèle '%s' ne déclare pas la capacité vision (GGUF sans mmproj ?) : captures "
                 "libérées sans analyse. Fournissez un modèle vision ou un projecteur pour rétablir la Passe vision.",
                 settings.MODEL_FAST_VISION,
             )
         seen_screenshot_ids: Set[int] = set()
-        while not self.cpu_only:
+        while ollama_up:
             screenshot_activities = [
                 a for a in self.db.get_unprocessed_activities_with_screenshots(limit=50)
                 if a["id"] not in seen_screenshot_ids
@@ -388,7 +428,10 @@ class NightConsolidator:
                 )
             except Exception as exc:
                 logger.warning("Échec vision pour %s : %s", img_path.name, exc)
-                visual_summary = f"Capture d'écran sur {act.get('executable', 'application')}"
+                visual_summary = ""
+            # Repli de generate_vision (« [Capture …] ») : jamais écrit comme résumé visuel (v0.9.3, I5)
+            if visual_summary.startswith("[Capture "):
+                visual_summary = ""
 
             # Suppression physique du fichier .webp pour respecter le budget disque
             try:
@@ -398,6 +441,18 @@ class NightConsolidator:
                 logger.warning("Impossible de supprimer %s : %s", img_path, exc)
 
         self.db.update_activity_visual_summary(act["id"], visual_summary)
+
+    def _release_stale_screenshots(self) -> int:
+        """Libère sans analyse les captures en attente depuis plus de SCREEN_VISION_MAX_WAIT_DAYS jours."""
+        cutoff = datetime.now() - timedelta(days=settings.SCREEN_VISION_MAX_WAIT_DAYS)
+        released = 0
+        for act in self.db.get_unprocessed_activities_with_screenshots(limit=100000):
+            ts = act["timestamp_start"]
+            started = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S") if isinstance(ts, str) else ts
+            if started < cutoff:
+                self._analyze_activity_screenshot(act, use_vision=False)
+                released += 1
+        return released
 
     def purge_orphan_screenshots(self) -> int:
         """
@@ -626,6 +681,29 @@ class NightConsolidator:
 
         return None
 
+    def _find_note_for_date(self, topic_name: str, date_str: str) -> Optional[Tuple[Path, bool]]:
+        """
+        Fiche déjà produite par la consolidation de cette date pour ce pilier (v0.9.3, I1) : (chemin,
+        créée ce jour-là). Une fiche enrichie porte la date dans `screen_time_by_date` ; une fiche créée
+        par la nuit porte aussi `created_at` = date et l'origine `screen_telemetry` (fiches antérieures).
+        """
+        norm_topic = normalize_to_macro_topic(topic_name)
+        enriched: Optional[Path] = None
+        for fpath in sorted(settings.CONCEPTS_DIR.glob("*.md")):
+            if fpath.name.startswith(("all-", "all_", ".")):
+                continue
+            try:
+                fm = parse_concept_file(fpath).frontmatter
+            except Exception:
+                continue
+            if fm.semantic_topic != norm_topic:
+                continue
+            if fm.created_at == date_str and "screen_telemetry" in fm.origin:
+                return fpath, True
+            if enriched is None and date_str in screen_time_dates(fm):
+                enriched = fpath
+        return (enriched, False) if enriched else None
+
     # ==========================================================================
     # PASSE 2 : SYNTHÈSE ÉPISODIQUE & FICHES CONCEPTS (GEMMA 4:26B OU 12B)
     # ==========================================================================
@@ -775,8 +853,24 @@ class NightConsolidator:
             topic_items = topic_activities.get(topic_name, [])
             topic_context_str = "\n".join(topic_items[:12])
 
+            # Idempotence (v0.9.3, I1) : une date déjà consolidée retrouve SA fiche (créée ou enrichie ce
+            # jour-là pour ce pilier) au lieu d'en créer une nouvelle à chaque relance
+            dated_note = self._find_note_for_date(topic_name, date_str)
+            created_for_date: Optional[Path] = None
+            if dated_note and dated_note[1]:
+                created_for_date = dated_note[0]
+                existing_note = parse_concept_file(created_for_date)
+                if not (llm_ready and topic_context_str and _is_fallback_note(existing_note, topic_name, date_str)):
+                    existing_note.set_daily_screen_time(date_str, duration_secs // 60, duration_fmt)
+                    write_concept_file(existing_note, created_for_date)
+                    logger.info("Fiche du %s déjà créée pour '%s' : durée réajustée (%s)", date_str, topic_name, created_for_date.name)
+                    continue
+                # Fiche de repli (sans LLM) : resynthétisée sur place maintenant que le modèle répond
+
             # Recherche préalable CPU d'une fiche conceptuelle atomique existante (Exclusion mutuelle VRAM)
-            matched_file = self._find_matching_existing_concept_cpu(topic_name, topic_items)
+            matched_file = None
+            if created_for_date is None:
+                matched_file = dated_note[0] if dated_note else self._find_matching_existing_concept_cpu(topic_name, topic_items)
 
             if matched_file and matched_file.exists():
                 concept_file = matched_file
@@ -874,14 +968,21 @@ class NightConsolidator:
                     # Catégories : ce ne sont pas des fichiers, donc des tags et non des wikilinks (B18)
                     related_links_str = ", ".join([f"#{t}" for t in related_tags]) if related_tags else f"#{topic_name}"
 
-                # Sécurisation anti-collision sur le slug
-                concept_file = settings.CONCEPTS_DIR / f"{slug}.md"
-                if concept_file.exists():
-                    slug = f"{slug}-{date_str.replace('-', '')}"
+                if created_for_date is not None:
+                    # Resynthèse d'une fiche de repli : même fichier, pour ne casser aucun lien
+                    concept_file = created_for_date
+                    slug = concept_file.stem
+                    concept_id = parse_concept_file(concept_file).frontmatter.id or concept_id
+                else:
+                    # Sécurisation anti-collision sur le slug
                     concept_file = settings.CONCEPTS_DIR / f"{slug}.md"
-                if concept_file.exists():
-                    slug = f"{slug}-{datetime.now().strftime('%H%M%S')}"
-                    concept_file = settings.CONCEPTS_DIR / f"{slug}.md"
+                    if concept_file.exists():
+                        slug = f"{slug}-{date_str.replace('-', '')}"
+                        concept_file = settings.CONCEPTS_DIR / f"{slug}.md"
+                    if concept_file.exists():
+                        slug = f"{slug}-{datetime.now().strftime('%H%M%S')}"
+                        concept_file = settings.CONCEPTS_DIR / f"{slug}.md"
+                is_fallback = not (distilled and distilled.concept_title and distilled.synthesized_markdown_body)
 
                 fm = ConceptFrontmatter(
                     id=concept_id,
@@ -895,6 +996,9 @@ class NightConsolidator:
                     updated_at=date_str,
                     total_time_invested_min=duration_secs // 60,
                     summary_1_line=summary_1_line,
+                    # Date d'origine tenue dès la création : une relance retrouve la fiche (v0.9.3, I1)
+                    screen_time_by_date={date_str: duration_secs // 60},
+                    **({"synthesis": "fallback"} if is_fallback else {}),
                 )
                 telemetry_lines = [
                     "> [!abstract]- Généalogie & Télémétrie (Généré par l'Exocortex)",
@@ -1112,13 +1216,24 @@ class NightConsolidator:
         autre processus Exocortex ne charge de modèle pendant la nuit. Si le GPU reste détenu par
         un autre processus au-delà du délai, la nuit tourne en mode CPU (B16) au lieu d'échouer.
         """
-        with ExitStack() as stack:
-            try:
-                stack.enter_context(llm_client.vram_session())
-            except VRAMBusyError as exc:
-                logger.warning("%s Consolidation en mode CPU.", exc)
-                self.cpu_only = True
-            return self._consolidate(target_date)
+        # Une seule consolidation à la fois, tous processus et fils confondus (v0.9.3, I6) : une seconde
+        # demande (second clic, nuit planifiée pendant une relance manuelle) est refusée au lieu de
+        # tourner en parallèle, en mode CPU, sur les mêmes journaux.
+        guard = _consolidation_lock()
+        try:
+            guard.acquire(timeout=0)
+        except VRAMBusyError:
+            raise ConsolidationRunningError("Une consolidation est déjà en cours : demande ignorée.")
+        try:
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(llm_client.vram_session())
+                except VRAMBusyError as exc:
+                    logger.warning("%s Consolidation en mode CPU.", exc)
+                    self.cpu_only = True
+                return self._consolidate(target_date)
+        finally:
+            guard.release()
 
     def _consolidate(self, target_date: Optional[date] = None) -> Dict[str, Any]:
         """Exécute les 3 passes complètes de consolidation nocturne."""

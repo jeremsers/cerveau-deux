@@ -148,6 +148,31 @@ class ParsedConceptNote(BaseModel):
           bloc : un sous-titre ### produit par le LLM n'est plus dupliqué à chaque relance ;
         - les callouts écrits par le LLM sont retirés de l'enrichissement.
         """
+        session_block = _build_session_block(date_str, enrichment_markdown)
+        self.body = _replace_session_block(self.body, date_str, session_block)
+        self.set_daily_screen_time(date_str, duration_min, duration_fmt)
+
+        # Mise à jour des connexions sémantiques si fournies
+        if related_links:
+            links_str = ", ".join(related_links)
+            conn_line = f"> - **Connexions sémantiques :** {links_str}"
+            conn_updated = False
+            for i, line in enumerate(self.telemetry_lines):
+                if "**Connexions sémantiques" in line:
+                    self.telemetry_lines[i] = conn_line
+                    conn_updated = True
+                    break
+            if not conn_updated:
+                self.telemetry_lines.append(conn_line)
+
+        return True
+
+    def set_daily_screen_time(self, date_str: str, duration_min: int, duration_fmt: str) -> None:
+        """
+        Fixe le temps d'écran d'une date (frontmatter `screen_time_by_date`, ligne de source et temps
+        cumulé de la télémétrie) sans toucher au corps : relancer une date réajuste le total au lieu de
+        l'additionner (v0.5.5, A13 ; utilisé seul par la re-consolidation d'une fiche créée ce jour-là, v0.9.3).
+        """
         date_pattern_source = f"Activité écran du `{date_str}`"
         screen_by_date = _screen_time_by_date(self.frontmatter)
         previous_min = screen_by_date.get(date_str)
@@ -157,9 +182,6 @@ class ParsedConceptNote(BaseModel):
                 (_parse_duration_fmt(line) for line in self.telemetry_lines if date_pattern_source in line),
                 None,
             )
-
-        session_block = _build_session_block(date_str, enrichment_markdown)
-        self.body = _replace_session_block(self.body, date_str, session_block)
 
         # Temps : total = temps hors activité écran datée + somme des minutes par date
         base_min = self.frontmatter.total_time_invested_min - sum(screen_by_date.values())
@@ -195,20 +217,10 @@ class ParsedConceptNote(BaseModel):
             else:
                 self.telemetry_lines.insert(0, f"> - **Temps cumulé sur ce sujet :** {tot_fmt}")
 
-        # Mise à jour des connexions sémantiques si fournies
-        if related_links:
-            links_str = ", ".join(related_links)
-            conn_line = f"> - **Connexions sémantiques :** {links_str}"
-            conn_updated = False
-            for i, line in enumerate(self.telemetry_lines):
-                if "**Connexions sémantiques" in line:
-                    self.telemetry_lines[i] = conn_line
-                    conn_updated = True
-                    break
-            if not conn_updated:
-                self.telemetry_lines.append(conn_line)
 
-        return True
+def screen_time_dates(frontmatter: "ConceptFrontmatter") -> Dict[str, int]:
+    """Minutes d'activité écran par date tenues dans le frontmatter d'une fiche (`screen_time_by_date`)."""
+    return _screen_time_by_date(frontmatter)
 
 
 _ABSTRACT_CALLOUT_RE = re.compile(r"(?m)^>\s*\[!abstract\][^\n]*\n?(?:>[^\n]*\n?)*")

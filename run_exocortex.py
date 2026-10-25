@@ -76,7 +76,7 @@ def run_daemon() -> None:
 def run_consolidate(date_str: Optional[str] = None) -> None:
     """Lance le consolidateur nocturne (Sommeil paradoxal en 3 passes VRAM)."""
     logger.info("=== Lancement du Consolidateur Nocturne ===")
-    from src.consolidators.night_consolidator import NightConsolidator
+    from src.consolidators.night_consolidator import ConsolidationRunningError, NightConsolidator
     from src.llm.ollama_client import llm_client
 
     if llm_client.is_alive():
@@ -84,7 +84,11 @@ def run_consolidate(date_str: Optional[str] = None) -> None:
 
     target_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else None
     consolidator = NightConsolidator()
-    res = consolidator.consolidate(target_date=target_date)
+    try:
+        res = consolidator.consolidate(target_date=target_date)
+    except ConsolidationRunningError as exc:
+        logger.warning("%s", exc)
+        return
     logger.info("Consolidation terminée avec succès : %s", res)
 
 
@@ -284,9 +288,10 @@ def run_ingest_voice() -> None:
     ingestor = VoiceIngestor()
     result = ingestor.run()
     logger.info(
-        "Ingestion vocale terminée : %d note(s) créée(s), %d erreur(s)",
+        "Ingestion vocale terminée : %d note(s) créée(s), %d erreur(s), %d mémo(s) en attente de transcription",
         result["processed_count"],
         len(result["errors"]),
+        len(result.get("pending", [])),
     )
 
 

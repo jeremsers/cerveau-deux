@@ -155,6 +155,8 @@ def test_c5_screenshots_released_when_model_has_no_vision(exo_env, monkeypatch):
     monkeypatch.setattr(llm_client, "force_clear_vram", mock.MagicMock(return_value=16.0))
     monkeypatch.setattr(HardwareProbe, "get_vram_info", staticmethod(lambda: (16.0, 16.0)))
     monkeypatch.setattr(llm_client, "supports", lambda model, cap: False if cap == "vision" else None)
+    monkeypatch.setattr(llm_client, "is_alive", mock.MagicMock(return_value=True))
+    monkeypatch.setattr(llm_client, "generate_structured", mock.MagicMock(side_effect=ConnectionError("hors ligne")))
     vision = mock.MagicMock()
     monkeypatch.setattr(llm_client, "generate_vision", vision)
 

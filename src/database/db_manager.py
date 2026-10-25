@@ -759,6 +759,16 @@ class DBManager:
             )
             conn.execute("PRAGMA user_version = 12;")
 
+        if version < 13:
+            # Résumés visuels factices « [Capture screen_….webp] » écrits quand Ollama était injoignable (v0.9.3, I5)
+            placeholder = re.compile(r"\s*(?:\|\s*\[Visuel\]\s*)?\[Capture [^\]]*\]")
+            for row_id, snippet in conn.execute(
+                "SELECT id, ocr_snippet FROM raw_activity WHERE ocr_snippet LIKE '%[Capture %';"
+            ).fetchall():
+                cleaned = placeholder.sub("", snippet or "").strip()
+                conn.execute("UPDATE raw_activity SET ocr_snippet = ? WHERE id = ?;", (cleaned or None, row_id))
+            conn.execute("PRAGMA user_version = 13;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================

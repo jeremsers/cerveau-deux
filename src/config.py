@@ -620,6 +620,10 @@ class Settings(BaseModel):
     SCREEN_ORPHAN_MAX_AGE_HOURS: int = Field(
         default_factory=lambda: int(os.getenv("SCREEN_ORPHAN_MAX_AGE_HOURS", "24"))
     )
+    # Ollama injoignable la nuit (v0.9.3, I5) : délai au-delà duquel une capture est libérée sans analyse
+    SCREEN_VISION_MAX_WAIT_DAYS: int = Field(
+        default_factory=lambda: int(os.getenv("SCREEN_VISION_MAX_WAIT_DAYS", "3"))
+    )
 
     # --- Propriétés Calculées d'Arborescence Vault ---
     @property

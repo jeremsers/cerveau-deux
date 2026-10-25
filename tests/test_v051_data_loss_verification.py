@@ -182,6 +182,9 @@ def test_a4_pass1_analyzes_every_screenshot_and_purges_orphans(exo_env, monkeypa
     monkeypatch.setattr(llm_client, "force_clear_vram", mock.MagicMock(return_value=16.0))
     monkeypatch.setattr(HardwareProbe, "get_vram_info", staticmethod(lambda: (16.0, 16.0)))
     monkeypatch.setattr(llm_client, "generate_vision", mock.MagicMock(return_value="Éditeur de code ouvert."))
+    # Depuis v0.9.3 (I5), la passe vision suppose Ollama joignable ; la classification retombe sur l'heuristique
+    monkeypatch.setattr(llm_client, "is_alive", mock.MagicMock(return_value=True))
+    monkeypatch.setattr(llm_client, "generate_structured", mock.MagicMock(side_effect=ConnectionError("hors ligne")))
 
     NightConsolidator(db_manager=db).run_pass_1_vision_and_tagging()
 

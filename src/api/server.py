@@ -39,7 +39,7 @@ from src.config import (
 )
 from src.consolidators.drive_compiler import DriveCompiler
 from src.consolidators.kanban_engine import _slugify, build_project_record, kanban_engine
-from src.consolidators.night_consolidator import NightConsolidator
+from src.consolidators.night_consolidator import ConsolidationRunningError, NightConsolidator, is_consolidation_running
 from src.database.db_manager import DBManager, ProjectRecord
 from src.database.graph_rag import HybridGraphRAG, extract_wikilinks
 from src.llm.ollama_client import HardwareProbe, VRAMBusyError, llm_client
@@ -268,10 +268,15 @@ def get_vocabulary() -> Dict[str, Any]:
 
 @app.post("/api/system/trigger-consolidate")
 def trigger_consolidate(background_tasks: BackgroundTasks) -> Dict[str, str]:
-    """Déclenche la consolidation nocturne en arrière-plan."""
+    """Déclenche la consolidation nocturne en arrière-plan (409 si une consolidation tourne déjà, v0.9.3)."""
+    if is_consolidation_running():
+        raise HTTPException(status_code=409, detail="Une consolidation est déjà en cours.")
+
     def _run() -> None:
         try:
             NightConsolidator().consolidate()
+        except ConsolidationRunningError as exc:
+            logger.info("%s", exc)
         except Exception as exc:
             logger.error("Erreur lors de la consolidation en arrière-plan : %s", exc)
 
