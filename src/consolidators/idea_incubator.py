@@ -257,12 +257,15 @@ def find_ideas_by_text(db: DBManager, text: str, limit: int = 3) -> List[Dict[st
     return [i for _, i in sorted(scored, key=lambda p: -p[0])[:limit]]
 
 
-def build_socratic_session_prompt(db: DBManager, idea: Dict[str, Any], graph_rag: Any = None) -> str:
+def build_socratic_session_prompt(db: DBManager, idea: Dict[str, Any], graph_rag: Any = None,
+                                  exclude_topics: Iterable[str] = ()) -> str:
     """
     Prompt prêt à coller dans une IA de conversation (motif du context pack Kanban) : contrat de session,
     l'idée et ses mentions, ce que vous avez déjà écrit, lu ou regardé sur le sujet (GraphRAG), vos
-    positions liées, et comment vous pensez et écrivez (profil de style, lexique).
+    positions liées, et comment vous pensez et écrivez (profil de style, lexique). `exclude_topics`
+    (serveur MCP, v0.9.4) écarte fiches, sources et positions des catégories exclues.
     """
+    excluded = set(exclude_topics)
     from src.consolidators.socratic_engine import _overlap, _tokens
 
     lines = ["# Session socratique — " + idea["title"], "", "## Contrat", "", SOCRATIC_SESSION_CONTRACT, "",
@@ -280,19 +283,22 @@ def build_socratic_session_prompt(db: DBManager, idea: Dict[str, Any], graph_rag
     if graph_rag is not None:
         try:
             found = graph_rag.search_hybrid(_idea_query(idea), top_k=4, neighbor_k=2)
-            notes = found.get("primary_nodes", []) + found.get("linked_neighbors", [])
+            notes = [n for n in found.get("primary_nodes", []) + found.get("linked_neighbors", [])
+                     if n.get("semantic_topic") not in excluded]
+            source_nodes = [n for n in found.get("source_nodes", []) if n.get("semantic_topic") not in excluded]
             if notes:
                 lines += ["## Ce que j'ai déjà écrit sur le sujet (mes fiches)", ""]
                 lines += [f"### {n.get('title')}\n{(n.get('excerpt') or '')[:500]}\n" for n in notes]
-            if found.get("source_nodes"):
+            if source_nodes:
                 lines += ["## Ce que j'ai lu ou regardé sur le sujet", ""]
-                lines += [f"- {s.get('title')} : {(s.get('excerpt') or '')[:300]}" for s in found["source_nodes"]]
+                lines += [f"- {s.get('title')} : {(s.get('excerpt') or '')[:300]}" for s in source_nodes]
                 lines.append("")
         except Exception as exc:
             logger.warning("Recherche GraphRAG impossible pour la session socratique : %s", exc)
 
     query = _tokens(_idea_query(idea))
-    beliefs = sorted(((b, _overlap(query, b["statement"])) for b in db.get_beliefs(status=None)), key=lambda p: -p[1])
+    beliefs = sorted(((b, _overlap(query, b["statement"])) for b in db.get_beliefs(status=None)
+                      if b.get("semantic_topic") not in excluded), key=lambda p: -p[1])
     related = [b for b, score in beliefs if score >= 0.15][:8]
     if related:
         lines += ["## Mes positions passées liées", ""]

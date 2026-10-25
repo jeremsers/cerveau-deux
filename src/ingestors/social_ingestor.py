@@ -7,7 +7,7 @@ Les exports déposés dans SOCIAL_RAW_DIR (`social_raw/`, ignoré par Git) sont 
 
 Confidentialité :
 - les conversations de SOCIAL_EXCLUDED_CONVERSATIONS ne sont jamais importées (et sont retirées si
-  elles l'avaient été) ;
+  elles l'avaient été, avec les croyances, idées, Gold Examples et exemples du lexique qui en venaient) ;
 - un message contenant la valeur d'un secret (mot de passe, clé d'API) n'est pas conservé ;
 - ces données ne sont jamais exportées vers Google Drive.
 """
@@ -93,9 +93,12 @@ def ingest_social(
 
     refresh_social_stats(db, full=stats["removed_conversations"] > 0)
     # Unités de pensée (v0.8.2, CPU) ; leur classement attend la consolidation nocturne
-    from src.consolidators.social_semantics import refresh_units
+    from src.consolidators.social_semantics import refresh_style_after_purge, refresh_units
 
     stats["units_changed"] = refresh_units(db)
+    # Conversation retirée : profil de style, lexique et axiomes purgés de ce qui en venait (v0.9.4, P5)
+    if stats["removed_conversations"]:
+        refresh_style_after_purge(db)
 
     logger.info(
         "Logs sociaux : %d message(s) Discord, %d Messenger lus (%d nouveaux, %d à vous), %d exclus, %d secret(s) écartés.",

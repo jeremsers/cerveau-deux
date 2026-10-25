@@ -332,18 +332,27 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
         h1 = str(data.get("h1") or "").strip()
         domain = str(data.get("domain") or "").strip()
 
-        # Invariant 1 : Filtrage strict de confidentialité (204 No Content sans toucher SQLite ni RAM)
+        server = self.server
+        # Invariant 1 : Filtrage strict de confidentialité (204 No Content, rien en base)
         if is_payload_blacklisted(title, h1, urls=(url, domain)):
             logger.info("Onglet rejeté par la blacklist de confidentialité : %s", domain or url[:30])
+            # Le démon ne voit que le titre de la fenêtre (v0.9.4, P4) : il apprend que cet onglet est sensible
+            # pour ne ni l'enregistrer ni le capturer, et l'URL de l'onglet précédent n'est plus rattachable.
+            server.last_tab_telemetry = None
+            server.sensitive_tab = {"title": title, "timestamp": datetime.now()}
+            daemon = server.daemon
+            state = getattr(daemon, "current_state", None) if daemon else None
+            if state and is_browser_executable(state.executable) and title and title in (state.window_title or ""):
+                state.sensitive = True
             self.send_response(HTTPStatus.NO_CONTENT)
             self._send_cors_headers()
             self.end_headers()
             return
 
         clean_url = sanitize_url(url)
+        server.sensitive_tab = None
 
         # Mise à jour en RAM de l'état du démon de télémétrie s'il est rattaché
-        server = self.server
         tab_info = {
             "url": clean_url,
             "title": title,
@@ -448,6 +457,8 @@ class BrowserTelemetryServer(ThreadingHTTPServer):
         self.db = db_manager or DBManager()
         self.daemon = daemon
         self.last_tab_telemetry: Optional[Dict[str, Any]] = None
+        # Dernier onglet rejeté pour confidentialité (titre), tant qu'aucun onglet accepté ne l'a remplacé (v0.9.4)
+        self.sensitive_tab: Optional[Dict[str, Any]] = None
         self._thread: Optional[threading.Thread] = None
 
     @property

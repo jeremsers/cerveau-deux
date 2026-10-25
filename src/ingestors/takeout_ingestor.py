@@ -647,12 +647,15 @@ def generate_cold_start_episodic_journals(sessions: List[ReconstructedSession], 
                 s_notes = s_meta.get("notes") or []
                 s_summary = s_meta.get("summary") or s.summary
 
+                # Catégorie de la session en commentaire invisible : l'export Drive retire la ligne si elle est exclue (v0.9.4, P7)
+                s_topic = normalize_to_macro_topic((s_meta.get("topics") or ["A_Trier"])[0])
+                topic_marker = f" <!-- exo:topic {s_topic} -->"
                 if s_notes:
                     note_slug = s_notes[0]
                     link_target = f"[[{note_slug}]]"
-                    sessions_md_lines.append(f"- **{s_hm} - {e_hm}** ({s.turn_count} tours, {s_dur} min) — {link_target} : *{s_summary}*")
+                    sessions_md_lines.append(f"- **{s_hm} - {e_hm}** ({s.turn_count} tours, {s_dur} min) — {link_target} : *{s_summary}*{topic_marker}")
                 else:
-                    sessions_md_lines.append(f"- **{s_hm} - {e_hm}** ({s.turn_count} tours, {s_dur} min) — `{s.session_id}` : *{s_summary}*")
+                    sessions_md_lines.append(f"- **{s_hm} - {e_hm}** ({s.turn_count} tours, {s_dur} min) — `{s.session_id}` : *{s_summary}*{topic_marker}")
 
             sessions_md = "\n".join(sessions_md_lines)
 

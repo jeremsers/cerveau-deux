@@ -64,7 +64,7 @@ flowchart TD
 ### Principes Directeurs
 1. **Zéro perturbation en temps réel :** Le démon de capture d'écran et d'activité n'effectue aucun calcul LLM lourd pendant les heures de travail. Son empreinte mémoire est nulle sur le GPU (0 Mo VRAM) et minime sur le processeur (< 2 % CPU).
 2. **Exclusion mutuelle stricte VRAM :** Les modèles d'inférence (Vision 12B, Synthèse 26B, Embedding BGE-M3) ne sont jamais chargés simultanément sur la RTX 4070 Ti Super (16 Go VRAM).
-3. **Souveraineté des données :** L'intégralité du traitement s'exécute sur le matériel local. Ne sortent de la machine que les 4 méga-documents de `Google_Drive_Sync/` si ce dossier est synchronisé (catégories sensibles exclues), et les sessions envoyées à Gemini en mode `cloud_api`.
+3. **Souveraineté des données :** L'intégralité du traitement s'exécute sur le matériel local. Ne sortent de la machine que les 4 méga-documents de `Google_Drive_Sync/` si ce dossier est synchronisé (catégories sensibles exclues), ce que lit l'agent connecté au serveur MCP (hors `MCP_EXCLUDED_TOPICS`), le contexte que l'injecteur colle à votre demande, et les sessions envoyées à Gemini en mode `cloud_api`.
 4. **Anti-Wikipédia absolu :** Les fiches de connaissances capitalisent les décisions, architectures et commandes réelles testées par l'utilisateur, excluant toute paraphrase encyclopédique générique.
 
 ---

@@ -806,6 +806,10 @@ class NightConsolidator:
                 f"avec un hyperfocus continu de {hyperfocus_fmt} et {metric.context_switches_per_hour} changements de contexte par heure."
             )
 
+        # Catégories notables du jour (≥ 10 % ou ≥ 15 min) : la synthèse rédigée peut en parler, l'export Drive la
+        # retire si l'une d'elles est exclue (v0.9.4, P7)
+        day_topics = [t for t, sec in top_topics_dict.items() if sec >= 900 or sec >= 0.1 * max(1, metric.total_screen_sec)]
+
         # Section « télémétrie » du journal unique (A10) : la section des sessions IA écrite par
         # le Takeout pour la même date est conservée, et un journal cold start ne bloque plus
         # la consolidation de son jour.
@@ -820,7 +824,9 @@ class NightConsolidator:
 {topics_table}
 
 ### Synthèse des Tunnels de Concentration
-{section_3_content.strip()}"""
+<!-- exo:topics {",".join(day_topics)} -->
+{section_3_content.strip()}
+<!-- /exo:topics -->"""
         episodic_file = write_journal_section(
             date_str,
             SECTION_TELEMETRY,

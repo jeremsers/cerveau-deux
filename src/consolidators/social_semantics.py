@@ -345,7 +345,8 @@ def render_axioms(beliefs: List[Dict[str, Any]], all_beliefs: List[Dict[str, Any
 
 def write_axioms(db: DBManager) -> None:
     all_beliefs = db.get_beliefs(status=None)
-    if all_beliefs:
+    # Réécrit aussi quand il n'en reste aucune (croyances retirées avec une conversation, v0.9.4)
+    if all_beliefs or settings.AXIOMS_PATH.exists():
         atomic_write_text(settings.AXIOMS_PATH, render_axioms(db.get_beliefs(), all_beliefs))
 
 
@@ -516,14 +517,14 @@ def render_style_profile(metrics: Dict[str, Any], synthesis: Optional[str], gold
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_lexicon(entries: List[Dict[str, Any]], generated: str) -> str:
+def render_lexicon(entries: List[Dict[str, Any]], generated: str, with_examples: bool = True) -> str:
     lines = ["# Lexique personnel", "",
              f"> {len(entries)} expressions récurrentes de vos messages et de vos prompts, définies selon votre usage "
              f"(Exocortex, {generated}).", ""]
     for e in entries:
         definition = e.get("definition") or "_sens à préciser_"
         lines.append(f"- **« {e['expression']} »** ({e['count']} fois, {e['days']} jours) : {definition}")
-        if e.get("examples"):
+        if with_examples and e.get("examples"):
             lines.append(f"  > {e['examples'][0]}")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -581,25 +582,71 @@ def write_style_and_lexicon(db: DBManager, use_llm: bool) -> Dict[str, int]:
 # 5. EXPORT VERS 00_CORE ET ORCHESTRATION
 # ==============================================================================
 
+def refresh_style_after_purge(db: DBManager) -> bool:
+    """
+    Après le retrait de conversations (v0.9.4, P5) : Gold Examples dont l'unité n'existe plus retirés, lexique
+    recalculé sur les textes restants (définitions conservées), axiomes réécrits. Aucun appel au modèle.
+    """
+    write_axioms(db)
+    path = settings.SYSTEM_BUFFER_DIR / "social_style_cache.json"
+    try:
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return False
+    units = db.get_social_units()
+    existing = {u["unit_id"] for u in units}
+    cache["gold"] = [g for g in cache.get("gold") or [] if g.get("unit_id") in existing]
+    definitions = {e["expression"]: e for e in cache.get("lexicon") or []}
+    lexicon = extract_lexicon_candidates(
+        [(str(u["start_ts"]), u["content"]) for u in units] + [(str(p["timestamp"]), p["user_prompt"]) for p in db.get_user_prompt_texts()]
+    )
+    cache["lexicon"] = [{**e, "definition": definitions[e["expression"]].get("definition", "")}
+                        for e in lexicon if e["expression"] in definitions and definitions[e["expression"]].get("keep", True)]
+    cache["metrics"] = compute_style_metrics([u["content"] for u in units]) if units else cache.get("metrics")
+    atomic_write_text(settings.STYLE_PROFILE_PATH, render_style_profile(cache["metrics"], cache.get("synthesis"), cache["gold"], cache["generated"]))
+    atomic_write_text(settings.PERSONAL_LEXICON_PATH, render_lexicon(cache["lexicon"], cache["generated"]))
+    path.write_text(json.dumps(cache, ensure_ascii=False, default=str), encoding="utf-8")
+    return True
+
+
+UNCLASSIFIED_TOPICS = {None, "", "A_Trier"}
+
+
 def render_core_personal_sections(db: DBManager, exclude_topics: Iterable[str]) -> str:
     """
     Sections de 00_CORE issues de vos propres textes (v0.8.2) : style (15 Gold Examples au plus),
     lexique et axiomes, sans les catégories exclues ni les noms de vos interlocuteurs.
+
+    Filtrage strict (v0.9.4, P2) : un élément part vers Drive seulement s'il est classé, et hors des
+    catégories exclues. Un message non encore classé (ou oublié par le modèle, donc `A_Trier`) n'a pas de
+    catégorie connue : il reste sur la machine. Les tags sont relus en base au moment de l'export (le
+    cache de style peut dater d'avant le classement), et les exemples du lexique ne sont jamais exportés.
     """
     if not settings.DRIVE_INCLUDE_STYLE_PROFILE:
         return ""
+    excluded = set(exclude_topics)
+    current = {u["unit_id"]: u for u in db.get_social_units()}
+
+    def exportable(topic: Optional[str]) -> bool:
+        return topic not in UNCLASSIFIED_TOPICS and topic not in excluded
+
     parts: List[str] = []
     try:
         cache = json.loads((settings.SYSTEM_BUFFER_DIR / "social_style_cache.json").read_text(encoding="utf-8"))
-        parts.append(render_style_profile(cache["metrics"], cache.get("synthesis"), cache.get("gold") or [], cache["generated"],
-                                          exclude_topics=exclude_topics, max_examples=15))
+        gold = []
+        for g in cache.get("gold") or []:
+            unit = current.get(g.get("unit_id"))
+            if unit and unit.get("tagged") and exportable(unit.get("semantic_topic")):
+                gold.append({**g, "semantic_topic": unit["semantic_topic"], "sub_topic": unit.get("sub_topic")})
+        parts.append(render_style_profile(cache["metrics"], cache.get("synthesis"), gold, cache["generated"],
+                                          exclude_topics=excluded, max_examples=15))
         if cache.get("lexicon"):
-            parts.append(render_lexicon(cache["lexicon"], cache["generated"]))
+            parts.append(render_lexicon(cache["lexicon"], cache["generated"], with_examples=False))
     except (FileNotFoundError, ValueError, KeyError):
         pass
-    beliefs = db.get_beliefs()
+    beliefs = [b for b in db.get_beliefs() if exportable(b.get("semantic_topic"))]
     if beliefs:
-        parts.append(render_axioms(beliefs, db.get_beliefs(status=None), exclude_topics=exclude_topics, with_excerpts=False))
+        parts.append(render_axioms(beliefs, db.get_beliefs(status=None), exclude_topics=excluded, with_excerpts=False))
     # Titres décalés d'un niveau : ces sections s'insèrent sous les titres de 00_CORE
     return "\n\n".join(re.sub(r"^(#+) ", r"#\1 ", p, flags=re.MULTILINE) for p in parts)
 

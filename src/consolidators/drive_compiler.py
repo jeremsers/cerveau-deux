@@ -55,9 +55,19 @@ class DriveCompiler:
         return PRIVATE_TOPICS_LABEL if self.is_excluded_topic(topic) else topic
 
     def _redact_journal(self, text: str) -> str:
-        """Retire d'un texte exporté (journal, taxonomie) les lignes qui nomment une catégorie exclue."""
+        """
+        Retire d'un texte exporté (journal, taxonomie) les lignes qui nomment une catégorie exclue, y compris
+        dans un commentaire `<!-- exo:topic … -->` (lignes de sessions), et les blocs `<!-- exo:topics … -->`
+        (synthèse du jour) dont l'une des catégories est exclue (v0.9.4, P7).
+        """
         if not self.excluded_topics:
             return text
+
+        def drop_block(match: "re.Match") -> str:
+            topics = {normalize_to_macro_topic(t.strip()) for t in match.group(1).split(",") if t.strip()}
+            return "_Synthèse retirée de l'export : elle porte sur une catégorie privée._" if topics & self.excluded_topics else match.group(2)
+
+        text = re.sub(r"<!-- exo:topics ([^>]*?) -->\n?(.*?)\n?<!-- /exo:topics -->", drop_block, text, flags=re.DOTALL)
         kept = [
             line for line in text.splitlines()
             if not any(topic in line for topic in self.excluded_topics)

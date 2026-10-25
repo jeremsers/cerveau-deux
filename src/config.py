@@ -498,6 +498,15 @@ class Settings(BaseModel):
         )
     )
 
+    # --- Serveur MCP : catégories jamais renvoyées à l'agent qui le lit (v0.9.4, P6) ---
+    # Par défaut les mêmes que Drive ; vide (MCP_EXCLUDED_TOPICS=) pour tout exposer.
+    MCP_EXCLUDED_TOPICS: List[str] = Field(
+        default_factory=lambda: _env_list(
+            "MCP_EXCLUDED_TOPICS",
+            os.getenv("DRIVE_EXCLUDED_TOPICS", "Sante_et_Pharmacologie,Introspection_et_Neuroatypie,Admin_Finance_et_Droit"),
+        )
+    )
+
     # --- Taxonomie fractale (v0.6.0) : sous-domaines par pilier ---
     SUB_TOPIC_MAX_PER_MACRO: int = Field(
         default_factory=lambda: int(os.getenv("SUB_TOPIC_MAX_PER_MACRO", "10"))
@@ -558,6 +567,8 @@ class Settings(BaseModel):
             "société générale", "societe generale", "la banque postale", "caisse d'épargne",
             "caisse d'epargne", "banque populaire", "crédit mutuel", "credit mutuel", "lcl",
             "hello bank", "fortuneo", "monabanq", "revolut", "qonto", "paypal", "impots.gouv.fr",
+            # Santé et prestations sociales (titres d'onglets souvent neutres, v0.9.4, P4)
+            "ameli", "ameli.fr", "caf.fr", "franceconnect", "mon espace santé", "doctolib",
         ] + _env_list("TITLE_BLACKLIST_EXTRA", "")
     )
     # Domaines dont toute URL est exclue (correspondance sur le nom d'hôte et ses sous-domaines).

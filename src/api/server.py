@@ -157,9 +157,21 @@ def _requires_token(method: str, path: str) -> bool:
     return method != "OPTIONS"
 
 
+def _is_foreign_browser_request(request: Request) -> bool:
+    """
+    Requête émise par une page d'un autre site (v0.9.4, S1) : le navigateur pose `Sec-Fetch-Site` sur toute
+    requête, y compris une image ou un script « no-cors » dont la réponse est illisible mais l'effet exécuté
+    (chargement de bge-m3, verrou VRAM). Seules la page servie par l'API et les origines de dev passent.
+    """
+    site = request.headers.get("sec-fetch-site")
+    return site in ("cross-site", "same-site") and request.headers.get("origin") not in settings.WEB_GUI_CORS_ORIGINS
+
+
 async def security_middleware(request: Request, call_next):
     """Vérifie le jeton local des routes sensibles et pose les en-têtes de sécurité."""
-    if _requires_token(request.method, request.url.path) and not token_matches(
+    if request.url.path.startswith("/api/") and request.method != "OPTIONS" and _is_foreign_browser_request(request):
+        response = JSONResponse(status_code=403, content={"detail": "Requête d'un site tiers refusée."})
+    elif _requires_token(request.method, request.url.path) and not token_matches(
         "api", request.headers.get(TOKEN_HEADER)
     ):
         response = JSONResponse(status_code=401, content={"detail": "Jeton local manquant ou invalide."})

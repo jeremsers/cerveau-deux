@@ -2476,6 +2476,46 @@ class DBManager:
         with self.get_connection() as conn:
             conn.execute("UPDATE beliefs SET status = 'revised', revised_by = ? WHERE id = ?;", (new_id, old_id))
 
+    def remove_unit_derivatives(self, unit_ids: List[str]) -> Dict[str, int]:
+        """
+        Retire tout ce qui a été tiré d'unités de pensée supprimées (conversation exclue après coup, v0.9.4, P5) :
+        sources des croyances (croyance supprimée si elle n'en a plus ; une croyance qu'elle révisait redevient
+        active) et sources sociales des idées (idée supprimée si elle n'en a plus et n'a pas été promue).
+        """
+        ids = set(unit_ids)
+        stats = {"beliefs_deleted": 0, "beliefs_updated": 0, "ideas_deleted": 0, "ideas_updated": 0}
+        if not ids:
+            return stats
+        with self.get_connection() as conn:
+            for row in conn.execute("SELECT id, evidence_json FROM beliefs;").fetchall():
+                evidence = json.loads(row["evidence_json"] or "[]")
+                kept = [e for e in evidence if e.get("unit_id") not in ids]
+                if len(kept) == len(evidence):
+                    continue
+                if kept:
+                    conn.execute("UPDATE beliefs SET evidence_json = ? WHERE id = ?;", (json.dumps(kept, ensure_ascii=False), row["id"]))
+                    stats["beliefs_updated"] += 1
+                else:
+                    conn.execute("UPDATE beliefs SET status = 'active', revised_by = NULL WHERE revised_by = ?;", (row["id"],))
+                    conn.execute("DELETE FROM beliefs WHERE id = ?;", (row["id"],))
+                    stats["beliefs_deleted"] += 1
+            for row in conn.execute("SELECT id, sources_json, mentions, status FROM ideas;").fetchall():
+                sources = json.loads(row["sources_json"] or "[]")
+                kept = [s for s in sources if not (s.get("kind") == "social" and s.get("ref") in ids)]
+                if len(kept) == len(sources):
+                    continue
+                if kept or row["status"] == "promoted":
+                    conn.execute(
+                        "UPDATE ideas SET sources_json = ?, mentions = ? WHERE id = ?;",
+                        (json.dumps(kept, ensure_ascii=False), max(1, row["mentions"] - (len(sources) - len(kept))), row["id"]),
+                    )
+                    stats["ideas_updated"] += 1
+                else:
+                    conn.execute("DELETE FROM ideas WHERE id = ?;", (row["id"],))
+                    stats["ideas_deleted"] += 1
+            conn.executemany("DELETE FROM idea_scan_cursor WHERE kind = 'social' AND ref = ?;", [(u,) for u in ids])
+        return stats
+
     # ==========================================================================
     # STATISTIQUES SOCIALES (v0.8.1)
     # ==========================================================================
@@ -2608,7 +2648,12 @@ class DBManager:
             ).fetchall()]
 
     def delete_social_conversation(self, source: str, conversation_id: str) -> int:
-        """Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS), ses statistiques et ses unités."""
+        """
+        Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS), ses statistiques, ses
+        unités et, depuis v0.9.4 (P5), les sources de croyances et d'idées tirées de ces unités.
+        """
+        unit_ids = [r["unit_id"] for r in self.get_social_units() if r["source"] == source and r["conversation_id"] == conversation_id]
+        self.remove_unit_derivatives(unit_ids)
         with self.get_connection() as conn:
             conn.execute(
                 "DELETE FROM social_conversation_stats WHERE source = ? AND conversation_id = ?;", (source, conversation_id)

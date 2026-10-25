@@ -34,6 +34,12 @@ Vault_Data/02_Concepts/*
 Vault_Data/Google_Drive_Sync/*
 !Vault_Data/Google_Drive_Sync/.gitkeep
 
+# Specs Kanban (chemins locaux, AGENT_QUEUE.md régénéré à chaque action) et sources lues ou regardées (v0.9.4, P3)
+Vault_Data/03_Kanban_Specs/*
+!Vault_Data/03_Kanban_Specs/.gitkeep
+Vault_Data/04_Sources/*
+!Vault_Data/04_Sources/.gitkeep
+
 # --- Tampons Système, Télémétrie & Bases de Données Locales ---
 Vault_Data/.obsidian/*
 Vault_Data/_System_Buffer/*

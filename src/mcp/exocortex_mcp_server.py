@@ -36,11 +36,48 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 from src import __version__
-from src.config import settings
+from src.config import normalize_to_macro_topic, settings
 from src.database.db_manager import DBManager
 from src.database.graph_rag import HybridGraphRAG
 from src.llm.ollama_client import VRAMBusyError, llm_client
 from src.utils.markdown_io import parse_concept_file
+
+
+# ==============================================================================
+# CONFIDENTIALITÉ : CATÉGORIES JAMAIS RENVOYÉES À L'AGENT (v0.9.4, P6)
+# ==============================================================================
+# L'agent qui lit ce serveur est souvent un modèle cloud : ce qu'il reçoit quitte la machine. Les
+# catégories de MCP_EXCLUDED_TOPICS (par défaut celles de Drive) ne lui sont jamais renvoyées.
+
+PRIVATE_TOPIC_LABEL = "Catégorie privée"
+
+
+def excluded_topics() -> set:
+    return {normalize_to_macro_topic(t) for t in settings.MCP_EXCLUDED_TOPICS if t}
+
+
+def _is_excluded(topic: Optional[str]) -> bool:
+    return bool(topic) and normalize_to_macro_topic(str(topic)) in excluded_topics()
+
+
+def _session_topic(session_meta: Dict[str, Any]) -> Optional[str]:
+    try:
+        topics = json.loads(session_meta.get("extracted_topics_json") or "[]")
+    except (TypeError, ValueError):
+        topics = []
+    return topics[0] if topics else None
+
+
+def filter_search_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Retire d'un résultat GraphRAG les nœuds des catégories exclues et les traces de leurs sessions."""
+    if not excluded_topics() or result.get("error"):
+        return result
+    out = dict(result)
+    for key in ("primary_nodes", "linked_neighbors", "source_nodes"):
+        out[key] = [n for n in result.get(key, []) if not _is_excluded(n.get("semantic_topic"))]
+    kept_sessions = {n.get("session_id") for n in out["primary_nodes"] + out["linked_neighbors"] if n.get("session_id")}
+    out["episodic_traces"] = [t for t in result.get("episodic_traces", []) if t.get("session_id") in kept_sessions]
+    return out
 
 
 # ==============================================================================
@@ -64,12 +101,12 @@ def mcp_search_concepts(
     neighbor_limit = top_k if include_graph_neighbors else 0
     try:
         with llm_client.vram_session(timeout=10.0):
-            return rag.search_hybrid(
+            return filter_search_result(rag.search_hybrid(
                 query=query,
                 top_k=top_k,
                 neighbor_k=neighbor_limit,
                 topic_filter=topic,
-            )
+            ))
     except VRAMBusyError as exc:
         return {"error": f"GPU occupé par un autre processus Exocortex : {exc}", "primary_nodes": [], "linked_neighbors": []}
 
@@ -105,6 +142,8 @@ def mcp_get_concept_note(
 
     try:
         note = parse_concept_file(resolved_path)
+        if _is_excluded(note.frontmatter.semantic_topic):
+            return {"found": False, "error": "Fiche d'une catégorie privée (MCP_EXCLUDED_TOPICS) : non communiquée."}
         return {
             "found": True,
             "slug": resolved_path.stem,
@@ -149,9 +188,13 @@ def mcp_get_recent_telemetry(
         )
         for row in cursor.fetchall():
             try:
-                top_topics = json.loads(row["top_topics_json"])
+                raw_topics = json.loads(row["top_topics_json"])
             except Exception:
-                top_topics = {}
+                raw_topics = {}
+            top_topics: Dict[str, Any] = {}
+            for name, sec in raw_topics.items():
+                label = PRIVATE_TOPIC_LABEL if _is_excluded(name) else name
+                top_topics[label] = top_topics.get(label, 0) + sec
 
             daily_metrics_list.append({
                 "date": str(row["date"]),
@@ -159,7 +202,7 @@ def mcp_get_recent_telemetry(
                 "active_prod_hours": round(row["active_production_sec"] / 3600.0, 2),
                 "passive_expl_hours": round(row["passive_exploration_sec"] / 3600.0, 2),
                 "max_hyperfocus_hours": round(row["max_hyperfocus_sec"] / 3600.0, 2),
-                "max_hyperfocus_topic": row["max_hyperfocus_topic"],
+                "max_hyperfocus_topic": PRIVATE_TOPIC_LABEL if _is_excluded(row["max_hyperfocus_topic"]) else row["max_hyperfocus_topic"],
                 "context_switches_per_hour": round(row["context_switches_per_hour"], 2),
                 "read_vs_write_ratio": round(row["read_vs_write_ratio"], 2),
                 "top_topics": top_topics,
@@ -194,6 +237,8 @@ def mcp_get_session_history(
             "error": f"Session Gemini '{session_id}' introuvable dans la base SQLite.",
         }
 
+    if _is_excluded(_session_topic(session_meta)):
+        return {"found": False, "error": "Session d'une catégorie privée (MCP_EXCLUDED_TOPICS) : non communiquée."}
     messages = db.fetch_messages_for_session(session_id)
     return {
         "found": True,
@@ -255,7 +300,7 @@ def mcp_challenge_idea(
     db = db_manager or DBManager(read_only=True)
     try:
         with llm_client.vram_session(timeout=10.0):
-            return challenge_idea(db, idea, min_age_months, graph_rag=_shared_graph_rag(db_manager))
+            return challenge_idea(db, idea, min_age_months, graph_rag=_shared_graph_rag(db_manager), exclude_topics=excluded_topics())
     except VRAMBusyError as exc:
         return {"error": f"GPU occupé par un autre processus Exocortex : {exc}", "idea": idea, "context": [], "challenge": None}
 
@@ -278,11 +323,14 @@ def mcp_start_socratic_session(
         idea = matches[0] if matches else {"id": None, "title": query.strip()[:160], "pitch": "", "sources": [], "mentions": 0}
     if idea is None:
         return {"error": "Indiquez idea_id ou query.", "prompt": ""}
+    if _is_excluded(idea.get("semantic_topic")):
+        return {"error": "Idée d'une catégorie privée (MCP_EXCLUDED_TOPICS) : non communiquée.", "prompt": ""}
+    private = excluded_topics()
     try:
         with llm_client.vram_session(timeout=10.0):
-            prompt = build_socratic_session_prompt(db, idea, graph_rag=_shared_graph_rag(db_manager))
+            prompt = build_socratic_session_prompt(db, idea, graph_rag=_shared_graph_rag(db_manager), exclude_topics=private)
     except VRAMBusyError:
-        prompt = build_socratic_session_prompt(db, idea, graph_rag=None)
+        prompt = build_socratic_session_prompt(db, idea, graph_rag=None, exclude_topics=private)
     return {"idea_id": idea.get("id"), "title": idea["title"], "prompt": prompt}
 
 

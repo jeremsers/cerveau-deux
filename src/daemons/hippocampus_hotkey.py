@@ -129,11 +129,49 @@ def simulate_select_and_copy() -> str:
     return captured
 
 
-def simulate_paste_payload(payload: str, restore_clipboard: Optional[str] = None) -> None:
-    """Place le payload enrichi dans le presse-papier, simule Ctrl+V et restaure l'ancien presse-papier."""
-    global _last_previous_clipboard
+def _dword(value: int) -> bytes:
+    return int(value).to_bytes(4, "little")
+
+
+def copy_private_to_clipboard(text: str) -> bool:
+    """
+    Copie un texte en le soustrayant à l'historique du presse-papier Windows (Win+V) et à sa synchronisation
+    cloud (v0.9.4, P8) : formats `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`
+    et `CanUploadToCloudClipboard` à 0. Retourne False (l'appelant se rabat sur pyperclip) si win32clipboard
+    est indisponible.
+    """
     try:
-        pyperclip.copy(payload)
+        import win32clipboard
+        import win32con
+    except ImportError:
+        return False
+    try:
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
+            for name, data in (
+                ("ExcludeClipboardContentFromMonitorProcessing", b"\x00"),
+                ("CanIncludeInClipboardHistory", _dword(0)),
+                ("CanUploadToCloudClipboard", _dword(0)),
+            ):
+                win32clipboard.SetClipboardData(win32clipboard.RegisterClipboardFormat(name), data)
+        finally:
+            win32clipboard.CloseClipboard()
+        return True
+    except Exception as exc:
+        logger.debug("Copie privée impossible, repli pyperclip : %s", exc)
+        return False
+
+
+def simulate_paste_payload(payload: str, restore_clipboard: Optional[str] = None) -> None:
+    """
+    Place le payload enrichi dans le presse-papier (hors historique Windows, v0.9.4), simule Ctrl+V et
+    restaure l'ancien presse-papier.
+    """
+    try:
+        if not copy_private_to_clipboard(payload):
+            pyperclip.copy(payload)
         time.sleep(0.04)
 
         # Ctrl + V (Coller)

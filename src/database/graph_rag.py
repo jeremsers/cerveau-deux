@@ -23,6 +23,7 @@ from src.database.db_manager import DBManager
 from src.database.vector_store import VectorStore, vector_store
 from src.llm.ollama_client import llm_client
 from src.utils.markdown_io import ParsedConceptNote, parse_concept_file
+from src.utils.path_safety import UnsafePathError, resolve_within
 
 logger = logging.getLogger("Exocortex.GraphRAG")
 
@@ -181,9 +182,12 @@ class HybridGraphRAG:
             if p.exists():
                 return p
 
-        # 4. Repli direct sur le système de fichiers si non présent dans l'index
+        # 4. Repli direct sur le système de fichiers si non présent dans l'index, confiné au dossier (v0.9.4, P9)
         target_dir = self.concepts_dir or settings.CONCEPTS_DIR
-        candidate = target_dir / f"{slug_hyphen}.md"
+        try:
+            candidate = resolve_within(target_dir, f"{slug_hyphen}.md")
+        except UnsafePathError:
+            return None
         if candidate.exists():
             self._concept_index[cleaned_lower] = candidate
             return candidate

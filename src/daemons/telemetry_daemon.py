@@ -124,6 +124,8 @@ class WindowSessionState:
         self.last_screenshot_ts: Optional[datetime] = None
         self.url_or_path: Optional[str] = None
         self.ocr_snippet: Optional[str] = None
+        # Onglet signalé sensible par le récepteur (domaine sensible au titre neutre, v0.9.4) : ni base ni capture
+        self.sensitive: bool = False
 
     @property
     def duration_sec(self) -> int:
@@ -366,7 +368,15 @@ class TelemetryDaemon:
         Vérifie si la fenêtre courante est exclue (gestionnaire de mots de passe, banque, navigation
         privée). Correspondance en mots entiers et sur l'exécutable exact (v0.5.2, D7).
         """
-        return is_sensitive_window(executable, window_title)
+        return is_sensitive_window(executable, window_title) or self._is_sensitive_browser_tab(executable, window_title)
+
+    def _is_sensitive_browser_tab(self, executable: str, window_title: str) -> bool:
+        """
+        Fenêtre de navigateur affichant l'onglet que le récepteur vient de rejeter (domaine sensible, v0.9.4, P4) :
+        le démon ne connaît pas l'URL, mais le titre de la fenêtre contient celui de l'onglet.
+        """
+        tab = getattr(self.browser_server, "sensitive_tab", None) if self.browser_server else None
+        return bool(tab and tab.get("title") and is_browser_executable(executable) and tab["title"] in (window_title or ""))
 
     def get_foreground_window_info(self) -> Tuple[int, str, str]:
         """
@@ -463,6 +473,12 @@ class TelemetryDaemon:
         self.current_state = None
 
         duration = state.duration_sec
+
+        if state.sensitive:
+            # Onglet d'un domaine sensible : rien n'est enregistré, la capture éventuelle est détruite (P4)
+            if state.screenshot_path:
+                Path(state.screenshot_path).unlink(missing_ok=True)
+            return
 
         # Surveillance attentionnelle via DriftGuard (0 Mo VRAM)
         try:
@@ -600,7 +616,7 @@ class TelemetryDaemon:
                         and (datetime.now() - self.current_state.last_screenshot_ts).total_seconds() >= 180
                     )
                 )
-                if should_capture and hwnd > 0:
+                if should_capture and hwnd > 0 and not self.current_state.sensitive:
                     self.capture_window_webp(hwnd)
 
     def run_loop(

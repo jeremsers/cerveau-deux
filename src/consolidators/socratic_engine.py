@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -76,12 +76,14 @@ def _overlap(query: set, text: str) -> float:
 
 
 def gather_past_context(db: DBManager, idea: str, min_age_months: Optional[int] = None, now: Optional[datetime] = None,
-                        graph_rag: Any = None, max_items: Optional[int] = None) -> Dict[str, Any]:
+                        graph_rag: Any = None, max_items: Optional[int] = None, exclude_topics: Iterable[str] = ()) -> Dict[str, Any]:
     """
     Extraits du passé pertinents pour une idée : fiches (recherche GraphRAG), croyances (actives et
     révisées, par recouvrement lexical) et messages antérieurs à la date limite. Chaque extrait reçoit
-    une étiquette que le modèle doit citer.
+    une étiquette que le modèle doit citer. `exclude_topics` (serveur MCP, v0.9.4) écarte les extraits
+    des catégories exclues.
     """
+    excluded = set(exclude_topics)
     now = now or datetime.now()
     months = settings.SOCRATIC_MIN_AGE_MONTHS if min_age_months is None else min_age_months
     cutoff = (now - timedelta(days=30 * months)).strftime("%Y-%m-%d %H:%M:%S")
@@ -92,14 +94,15 @@ def gather_past_context(db: DBManager, idea: str, min_age_months: Optional[int] 
     if graph_rag is not None:
         try:
             found = graph_rag.search_hybrid(idea, top_k=min(4, limit), neighbor_k=0, include_sources=False)
-            for i, node in enumerate(found.get("primary_nodes", []), 1):
+            nodes = [n for n in found.get("primary_nodes", []) if n.get("semantic_topic") not in excluded]
+            for i, node in enumerate(nodes, 1):
                 items.append({"label": f"C{i}", "kind": "fiche", "date": "", "title": node.get("title") or node.get("slug"),
                               "slug": node.get("slug"), "text": (node.get("excerpt") or "")[:700]})
         except Exception as exc:
             logger.warning("Recherche des fiches impossible pour l'avocat du diable : %s", exc)
 
     beliefs = sorted(
-        ((b, _overlap(query, b["statement"])) for b in db.get_beliefs(status=None)),
+        ((b, _overlap(query, b["statement"])) for b in db.get_beliefs(status=None) if b.get("semantic_topic") not in excluded),
         key=lambda pair: -pair[1],
     )
     for i, (b, score) in enumerate([pair for pair in beliefs if pair[1] >= 0.15][:limit], 1):
@@ -108,7 +111,8 @@ def gather_past_context(db: DBManager, idea: str, min_age_months: Optional[int] 
                       "text": f"« {b['statement']} » ({b['stance']}, {state} ; dernière fois le {str(b['last_seen'])[:10]})"})
 
     units = sorted(
-        ((u, _overlap(query, u["content"])) for u in db.get_social_units() if str(u["start_ts"]) <= cutoff),
+        ((u, _overlap(query, u["content"])) for u in db.get_social_units()
+         if str(u["start_ts"]) <= cutoff and u.get("semantic_topic") not in excluded),
         key=lambda pair: -pair[1],
     )
     for i, (u, score) in enumerate([pair for pair in units if pair[1] >= 0.1][:limit], 1):
@@ -117,13 +121,13 @@ def gather_past_context(db: DBManager, idea: str, min_age_months: Optional[int] 
 
 
 def challenge_idea(db: DBManager, idea: str, min_age_months: Optional[int] = None, graph_rag: Any = None,
-                   now: Optional[datetime] = None) -> Dict[str, Any]:
+                   now: Optional[datetime] = None, exclude_topics: Iterable[str] = ()) -> Dict[str, Any]:
     """
     Contre-arguments de « vous d'il y a un an » face à une idée. L'appelant tient la session VRAM
     (verrou interactif) ; sans modèle, seul le contexte est renvoyé avec un message d'erreur.
     """
     idea = (idea or "").strip()
-    context = gather_past_context(db, idea, min_age_months, now=now, graph_rag=graph_rag)
+    context = gather_past_context(db, idea, min_age_months, now=now, graph_rag=graph_rag, exclude_topics=exclude_topics)
     result: Dict[str, Any] = {"idea": idea, "cutoff": context["cutoff"], "context": context["items"], "challenge": None,
                               "model": settings.MODEL_HEAVY_SYNTHESIS, "error": None}
     if not context["items"]:
