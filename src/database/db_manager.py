@@ -465,6 +465,37 @@ class DBManager:
             )
             conn.execute("PRAGMA user_version = 4;")
 
+        if version < 5:
+            # Consolidation de la taxonomie et sources de production (v0.6.1)
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(sub_topics);").fetchall()]
+            if "merged_at" not in columns:
+                conn.execute("ALTER TABLE sub_topics ADD COLUMN merged_at DATETIME;")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS entity_aliases (alias_key TEXT PRIMARY KEY, entity_key TEXT NOT NULL);"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS git_commits (
+                    repo_path TEXT NOT NULL,
+                    commit_hash TEXT NOT NULL,
+                    project_id TEXT,
+                    timestamp DATETIME NOT NULL,
+                    author_name TEXT,
+                    author_email TEXT,
+                    is_me INTEGER NOT NULL DEFAULT 1,
+                    subject TEXT,
+                    files_changed INTEGER NOT NULL DEFAULT 0,
+                    insertions INTEGER NOT NULL DEFAULT 0,
+                    deletions INTEGER NOT NULL DEFAULT 0,
+                    semantic_topic TEXT,
+                    sub_topic TEXT,
+                    PRIMARY KEY (repo_path, commit_hash)
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_git_commits_ts ON git_commits(timestamp);")
+            conn.execute("PRAGMA user_version = 5;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -1047,7 +1078,8 @@ class DBManager:
             conn.execute(
                 """
                 INSERT INTO sub_topics (macro_topic, sub_topic, created_at, last_seen) VALUES (?, ?, ?, ?)
-                ON CONFLICT(macro_topic, sub_topic) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen);
+                ON CONFLICT(macro_topic, sub_topic) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen),
+                    status = CASE WHEN status = 'archived' THEN 'active' ELSE status END;
                 """,
                 (macro_topic, chosen, ts, ts),
             )
@@ -1069,12 +1101,20 @@ class DBManager:
             return []
         ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
         result: List[str] = []
+        seen_keys: Set[str] = set()
         with self.get_connection() as conn:
             for raw in raw_entities:
                 name = normalize_entity(raw)
                 if not name:
                     continue
                 key = entity_key(name)
+                alias = conn.execute("SELECT entity_key FROM entity_aliases WHERE alias_key = ?;", (key,)).fetchone()
+                if alias:
+                    key = alias[0]
+                # Une seule mention par élément, même si l'entité y figure sous deux graphies
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
                 row = conn.execute("SELECT name, aliases_json FROM entities WHERE entity_key = ?;", (key,)).fetchone()
                 if row:
                     canonical = row[0]
@@ -1123,6 +1163,269 @@ class DBManager:
         if not grouped:
             return "(aucun sous-domaine encore défini : propose-en un court et réutilisable)"
         return "\n".join(f"- {macro} : {', '.join(subs)}" for macro, subs in sorted(grouped.items()))
+
+    # Tables portant pilier et sous-domaine dans la même ligne (v0.6.1)
+    _TAXONOMY_TABLES = ("raw_activity", "historical_footprints", "git_commits")
+
+    def get_sub_topic_usage(self) -> Dict[Tuple[str, str], int]:
+        """Nombre d'éléments (activités, sessions, empreintes, commits) rattachés à chaque (pilier, sous-domaine)."""
+        usage: Dict[Tuple[str, str], int] = {}
+        with self.get_connection() as conn:
+            for table in self._TAXONOMY_TABLES:
+                rows = conn.execute(
+                    f"SELECT semantic_topic, sub_topic, COUNT(*) FROM {table} "
+                    "WHERE sub_topic IS NOT NULL AND semantic_topic IS NOT NULL GROUP BY semantic_topic, sub_topic;"
+                ).fetchall()
+                for macro, sub, n in rows:
+                    usage[(macro, sub)] = usage.get((macro, sub), 0) + n
+            # Sessions : le pilier est le premier topic extrait
+            rows = conn.execute(
+                "SELECT extracted_topics_json, sub_topic, COUNT(*) FROM chat_sessions "
+                "WHERE sub_topic IS NOT NULL GROUP BY extracted_topics_json, sub_topic;"
+            ).fetchall()
+            for topics_json, sub, n in rows:
+                try:
+                    macro = (json.loads(topics_json or "[]") or [None])[0]
+                except ValueError:
+                    macro = None
+                if macro:
+                    usage[(macro, sub)] = usage.get((macro, sub), 0) + n
+        return usage
+
+    def merge_sub_topic(self, macro_topic: str, source: str, target: str, merged_at: Optional[datetime] = None) -> int:
+        """
+        Fusionne (ou renomme, si la cible n'existe pas encore) un sous-domaine dans un autre du même
+        pilier : éléments, entités et commits rattachés basculent sur la cible, la source passe au
+        statut « merged » et les anciennes fusions vers la source sont redirigées. Retourne le nombre
+        d'éléments déplacés.
+        """
+        if not source or not target or source == target:
+            return 0
+        ts = (merged_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        moved = 0
+        with self.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO sub_topics (macro_topic, sub_topic, created_at, last_seen) VALUES (?, ?, ?, ?)
+                ON CONFLICT(macro_topic, sub_topic) DO UPDATE SET status = 'active', merged_into = NULL;
+                """,
+                (macro_topic, target, ts, ts),
+            )
+            conn.execute(
+                "UPDATE sub_topics SET status = 'merged', merged_into = ?, merged_at = ? WHERE macro_topic = ? AND sub_topic = ?;",
+                (target, ts, macro_topic, source),
+            )
+            conn.execute(
+                "UPDATE sub_topics SET merged_into = ? WHERE macro_topic = ? AND merged_into = ?;",
+                (target, macro_topic, source),
+            )
+            for table in ("raw_activity", "historical_footprints", "git_commits"):
+                moved += conn.execute(
+                    f"UPDATE {table} SET sub_topic = ? WHERE semantic_topic = ? AND sub_topic = ?;",
+                    (target, macro_topic, source),
+                ).rowcount
+            # Sessions : pilier porté par extracted_topics_json
+            for sid, topics_json in conn.execute(
+                "SELECT session_id, extracted_topics_json FROM chat_sessions WHERE sub_topic = ?;", (source,)
+            ).fetchall():
+                try:
+                    macro = (json.loads(topics_json or "[]") or [None])[0]
+                except ValueError:
+                    macro = None
+                if macro == macro_topic:
+                    conn.execute("UPDATE chat_sessions SET sub_topic = ? WHERE session_id = ?;", (target, sid))
+                    moved += 1
+            conn.execute(
+                "UPDATE entities SET sub_topic = ? WHERE macro_topic = ? AND sub_topic = ?;",
+                (target, macro_topic, source),
+            )
+        return moved
+
+    def archive_sub_topic(self, macro_topic: str, sub_topic: str) -> bool:
+        """Archive un sous-domaine vide ; il redevient actif s'il est de nouveau proposé."""
+        with self.get_connection() as conn:
+            return conn.execute(
+                "UPDATE sub_topics SET status = 'archived' WHERE macro_topic = ? AND sub_topic = ? AND status = 'active';",
+                (macro_topic, sub_topic),
+            ).rowcount > 0
+
+    def get_entities(self, min_mentions: int = 1) -> List[Dict[str, Any]]:
+        """Registre des entités, les plus citées en premier."""
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM entities WHERE mention_count >= ? ORDER BY mention_count DESC, name ASC;", (min_mentions,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def merge_entities(self, target_key: str, source_key: str) -> bool:
+        """
+        Fusionne une entité dans une autre : alias et mentions cumulés, clé source redirigée
+        (les mentions futures de la source alimentent la cible).
+        """
+        if target_key == source_key:
+            return False
+        with self.get_connection() as conn:
+            target = conn.execute("SELECT name, aliases_json, first_seen FROM entities WHERE entity_key = ?;", (target_key,)).fetchone()
+            source = conn.execute(
+                "SELECT name, aliases_json, mention_count, first_seen, last_seen FROM entities WHERE entity_key = ?;", (source_key,)
+            ).fetchone()
+            if not target or not source:
+                return False
+            aliases = set(json.loads(target[1] or "[]")) | set(json.loads(source[1] or "[]")) | {source[0]}
+            aliases.discard(target[0])
+            conn.execute(
+                """
+                UPDATE entities SET aliases_json = ?, mention_count = mention_count + ?,
+                    first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?)
+                WHERE entity_key = ?;
+                """,
+                (json.dumps(sorted(aliases), ensure_ascii=False), source[2], source[3], source[4], target_key),
+            )
+            conn.execute("DELETE FROM entities WHERE entity_key = ?;", (source_key,))
+            conn.execute("UPDATE entity_aliases SET entity_key = ? WHERE entity_key = ?;", (target_key, source_key))
+            conn.execute(
+                "INSERT OR REPLACE INTO entity_aliases (alias_key, entity_key) VALUES (?, ?);", (source_key, target_key)
+            )
+        return True
+
+    def entity_alias_map(self) -> Dict[str, str]:
+        """Nom ou alias (clé normalisée) -> nom canonique, pour agréger les mentions écrites avant une fusion."""
+        mapping: Dict[str, str] = {}
+        with self.get_connection() as conn:
+            for key, name, aliases_json in conn.execute("SELECT entity_key, name, aliases_json FROM entities;").fetchall():
+                mapping[key] = name
+                for alias in json.loads(aliases_json or "[]"):
+                    mapping[entity_key(alias)] = name
+            for alias_key, target_key in conn.execute(
+                "SELECT a.alias_key, e.name FROM entity_aliases a JOIN entities e ON e.entity_key = a.entity_key;"
+            ).fetchall():
+                mapping[alias_key] = target_key
+        return mapping
+
+    # --- Rétro-classification (v0.6.1) ---
+
+    def get_taxonomy_backfill_candidates(self, kind: str, limit: int = 200) -> List[Dict[str, Any]]:
+        """
+        Éléments déjà classés au niveau 1 mais sans sous-domaine, regroupés pour limiter les appels :
+        signatures d'activité (exécutable + titre), sessions distillées, rafales Search/YouTube.
+        La reprise est naturelle : un élément traité a un sous-domaine et ne revient plus.
+        """
+        with self.get_connection() as conn:
+            if kind == "activity":
+                rows = conn.execute(
+                    """
+                    SELECT executable || ' — ' || window_title AS item_key, semantic_topic,
+                           executable, window_title, COUNT(*) AS n
+                    FROM raw_activity
+                    WHERE processed = 1 AND sub_topic IS NULL AND semantic_topic IS NOT NULL AND semantic_topic != 'A_Trier'
+                    GROUP BY executable, window_title, semantic_topic
+                    ORDER BY SUM(duration_sec) DESC LIMIT ?;
+                    """,
+                    (limit,),
+                ).fetchall()
+                return [{**dict(r), "text": f"{r['executable']} : {r['window_title']}"} for r in rows]
+            if kind == "session":
+                rows = conn.execute(
+                    """
+                    SELECT session_id AS item_key, extracted_topics_json, summary
+                    FROM chat_sessions
+                    WHERE sub_topic IS NULL AND distillation_status = 'success'
+                      AND extracted_topics_json IS NOT NULL AND extracted_topics_json NOT IN ('[]', '')
+                    ORDER BY timestamp_start DESC LIMIT ?;
+                    """,
+                    (limit,),
+                ).fetchall()
+                result = []
+                for r in rows:
+                    try:
+                        macro = (json.loads(r["extracted_topics_json"]) or [None])[0]
+                    except ValueError:
+                        macro = None
+                    if macro and macro != "A_Trier":
+                        result.append({"item_key": r["item_key"], "semantic_topic": macro, "text": r["summary"] or ""})
+                return result
+            if kind == "cluster":
+                rows = conn.execute(
+                    """
+                    SELECT cluster_id AS item_key, semantic_topic, GROUP_CONCAT(title_or_query, ' | ') AS text
+                    FROM historical_footprints
+                    WHERE cluster_id IS NOT NULL AND cluster_id != '' AND sub_topic IS NULL
+                      AND semantic_topic IS NOT NULL AND semantic_topic != 'A_Trier'
+                    GROUP BY cluster_id, semantic_topic
+                    ORDER BY cluster_id DESC LIMIT ?;
+                    """,
+                    (limit,),
+                ).fetchall()
+                return [{**dict(r), "text": (r["text"] or "")[:600]} for r in rows]
+        raise ValueError(f"Type d'élément inconnu : {kind}")
+
+    def apply_taxonomy_backfill(self, kind: str, item: Dict[str, Any], sub_topic: str, entities: List[str]) -> int:
+        """Écrit le sous-domaine et les entités d'un élément de rétro-classification."""
+        ents = json.dumps(entities, ensure_ascii=False) if entities else None
+        with self.get_connection() as conn:
+            if kind == "activity":
+                return conn.execute(
+                    """
+                    UPDATE raw_activity SET sub_topic = ?, entities_json = COALESCE(?, entities_json)
+                    WHERE executable = ? AND window_title = ? AND semantic_topic = ? AND sub_topic IS NULL;
+                    """,
+                    (sub_topic, ents, item["executable"], item["window_title"], item["semantic_topic"]),
+                ).rowcount
+            if kind == "session":
+                return conn.execute(
+                    "UPDATE chat_sessions SET sub_topic = ?, entities_json = COALESCE(?, entities_json) WHERE session_id = ?;",
+                    (sub_topic, ents, item["item_key"]),
+                ).rowcount
+            if kind == "cluster":
+                return conn.execute(
+                    "UPDATE historical_footprints SET sub_topic = ?, entities_json = COALESCE(?, entities_json) WHERE cluster_id = ?;",
+                    (sub_topic, ents, item["item_key"]),
+                ).rowcount
+        raise ValueError(f"Type d'élément inconnu : {kind}")
+
+    # --- Commits Git : sources de production (v0.6.1) ---
+
+    def insert_git_commits_batch(self, commits: List[Dict[str, Any]]) -> int:
+        """Insère des commits (dédoublonnés par dépôt + hash) ; retourne le nombre de nouveaux commits."""
+        if not commits:
+            return 0
+        sql = """
+            INSERT OR IGNORE INTO git_commits (
+                repo_path, commit_hash, project_id, timestamp, author_name, author_email, is_me,
+                subject, files_changed, insertions, deletions
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        payload = [
+            (
+                c["repo_path"], c["commit_hash"], c.get("project_id"), c["timestamp"], c.get("author_name"),
+                c.get("author_email"), 1 if c.get("is_me", True) else 0, c.get("subject"),
+                c.get("files_changed", 0), c.get("insertions", 0), c.get("deletions", 0),
+            )
+            for c in commits
+        ]
+        with self.get_connection() as conn:
+            before = conn.total_changes
+            conn.executemany(sql, payload)
+            return conn.total_changes - before
+
+    def get_last_commit_timestamp(self, repo_path: str) -> Optional[str]:
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT MAX(timestamp) FROM git_commits WHERE repo_path = ?;", (repo_path,)).fetchone()
+            return row[0] if row else None
+
+    def get_git_commits(self, start: Optional[str] = None, end: Optional[str] = None, only_mine: bool = True) -> List[Dict[str, Any]]:
+        clauses, params = [], []
+        if start:
+            clauses.append("timestamp >= ?")
+            params.append(start)
+        if end:
+            clauses.append("timestamp < ?")
+            params.append(end)
+        if only_mine:
+            clauses.append("is_me = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(f"SELECT * FROM git_commits {where} ORDER BY timestamp ASC;", params).fetchall()]
 
     def get_unprocessed_activities_with_screenshots(self, limit: int = 100) -> List[Dict[str, Any]]:
         """Récupère les activités non traitées possédant une capture d'écran sauvegardée."""

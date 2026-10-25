@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Set
 import yaml
 from tqdm import tqdm
 
-from src.config import AUTHORIZED_SEMANTIC_TOPICS, normalize_to_macro_topic, settings
+from src.config import normalize_to_macro_topic, settings
 from src.database.db_manager import DBManager
 from src.database.vector_store import vector_store
 from src.utils.markdown_io import (
@@ -31,19 +31,14 @@ from src.utils.markdown_io import (
 logger = logging.getLogger("Exocortex.VaultDoctor")
 
 
-def ensure_strict_taxonomy_file() -> None:
-    """Écrit ou écrase Taxonomie_Tags.md avec la liste stricte et fermée des 16 macro-catégories."""
-    settings.TAXONOMIE_TAGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "# Taxonomie Maîtresse des Tags (Liste Fermée)",
-        "",
-        "Liste stricte des 16 `semantic_topic` autorisés pour le coffre Exocortex :",
-        "",
-    ]
-    for topic, desc in AUTHORIZED_SEMANTIC_TOPICS.items():
-        lines.append(f"- **`{topic}`** : {desc}")
-    lines.append("")
-    settings.TAXONOMIE_TAGS_PATH.write_text("\n".join(lines), encoding="utf-8")
+def ensure_strict_taxonomy_file(db: Optional[DBManager] = None) -> None:
+    """
+    Écrit ou écrase Taxonomie_Tags.md avec la liste stricte et fermée des 16 macro-catégories et,
+    depuis v0.6.1, leurs sous-domaines si la base est fournie.
+    """
+    from src.consolidators.taxonomy_consolidator import write_taxonomy_document
+
+    write_taxonomy_document(db)
     logger.info("Taxonomie maîtresse à 16 macro-catégories validée dans %s", settings.TAXONOMIE_TAGS_PATH.name)
 
 
@@ -79,7 +74,7 @@ class VaultDoctor:
 
     def ensure_taxonomy(self) -> None:
         """Assure la présence du fichier de taxonomie fermé."""
-        ensure_strict_taxonomy_file()
+        ensure_strict_taxonomy_file(self.db)
 
     def scan_and_upgrade_existing_concepts(self) -> Set[str]:
         """

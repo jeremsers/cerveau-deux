@@ -80,10 +80,19 @@ class DriveCompiler:
             profil_text = "# Profil Cognitif\n\nProfil non encore initialisé."
 
         taxonomie_text = ""
-        if settings.TAXONOMIE_TAGS_PATH.exists():
+        # v0.6.1 : rendu depuis la base, sans le niveau 2 des catégories exclues ni le journal des fusions
+        try:
+            from src.consolidators.taxonomy_consolidator import render_taxonomy_markdown
+
+            taxonomie_text = self._redact_journal(
+                render_taxonomy_markdown(self.db, exclude_topics=self.excluded_topics, include_log=False).strip()
+            )
+        except Exception as exc:
+            logger.warning("Rendu de la taxonomie depuis la base impossible (%s) : lecture du fichier.", exc)
+        if not taxonomie_text and settings.TAXONOMIE_TAGS_PATH.exists():
             with open(settings.TAXONOMIE_TAGS_PATH, "r", encoding="utf-8") as f:
                 taxonomie_text = self._redact_journal(f.read().strip())
-        else:
+        elif not taxonomie_text:
             taxonomie_text = "# Taxonomie\n\nTaxonomie non encore initialisée."
 
         header = f"""# 00_CORE : IDENTITÉ COGNITIVE, CONTRAT D'INTERACTION & TAXONOMIE MAÎTRESSE

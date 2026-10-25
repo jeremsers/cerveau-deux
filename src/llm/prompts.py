@@ -43,6 +43,20 @@ Sous-domaines existants par pilier :
 """
 
 
+PROMPT_TAXONOMY_BACKFILL_SYSTEM = """Tu es le classificateur fin de l'Exocortex.
+Chaque élément ci-dessous est DÉJÀ rangé dans son pilier (niveau 1) : ne le change pas.
+Ta seule tâche est de préciser pour chacun le sous-domaine (niveau 2) et les entités (niveau 3).
+Réponds uniquement en JSON valide conforme au schéma.
+"""
+
+PROMPT_TAXONOMY_BACKFILL_USER = """{sub_topic_rule}
+Éléments à préciser (numéro entre crochets, pilier entre parenthèses, puis le contenu) :
+{items_block}
+
+Réponds avec la structure JSON `BackfillBatch` : une entrée par élément, `item_id` = numéro entre crochets.
+"""
+
+
 def build_sub_topic_rule(sub_topics_block: str) -> str:
     """Bloc de consignes niveaux 2/3, avec les sous-domaines déjà connus de chaque pilier."""
     return PROMPT_SUB_TOPIC_RULE.format(sub_topics_block=sub_topics_block)

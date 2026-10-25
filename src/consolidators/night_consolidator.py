@@ -1178,6 +1178,21 @@ class NightConsolidator:
         else:
             self._save_pending_llm_dates(pending_llm_dates - set(dates_to_process))
 
+        # Taxonomie fractale (v0.6.1) : consolidation hebdomadaire des sous-domaines, document à 2 niveaux,
+        # puis collecte incrémentale des commits Git des projets suivis (CPU)
+        try:
+            from src.consolidators.taxonomy_consolidator import maintain_taxonomy
+
+            maintain_taxonomy(self.db, use_embeddings=not self.cpu_only and llm_client.is_alive())
+        except Exception as tax_exc:
+            logger.warning("Avertissement maintenance de la taxonomie : %s", tax_exc)
+        try:
+            from src.ingestors.git_history import collect_git_commits
+
+            collect_git_commits(self.db)
+        except Exception as git_exc:
+            logger.warning("Avertissement collecte de l'historique Git : %s", git_exc)
+
         # Passe 3 : Vectorisation LanceDB (bge-m3, reportée en mode CPU : la synchronisation est complète au run suivant)
         vector_count = 0 if self.cpu_only else self.run_pass_3_vector_indexing()
 

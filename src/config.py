@@ -165,6 +165,16 @@ def match_sub_topic(raw: Optional[str], existing: List[str], min_similarity: flo
     return best if best_score >= min_similarity else None
 
 
+def text_tokens(text: Optional[str]) -> set:
+    """Mots alphanumériques d'un texte libre (titre de fenêtre, requête), en minuscules sans accents."""
+    return set(re.findall(r"[a-z0-9]+", _fold(text or "")))
+
+
+def stem_token(token: str) -> str:
+    """Racine grossière d'un mot pour rapprocher singulier et pluriel (« agents » -> « agent »)."""
+    return token[:-1] if len(token) > 4 and token[-1] in "sx" else token
+
+
 def entity_key(name: str) -> str:
     """Clé d'alias d'une entité : minuscules, sans accents ni ponctuation (« Lance-DB » == « lancedb »)."""
     return re.sub(r"[^a-z0-9+#]", "", _fold(name or ""))
@@ -435,6 +445,24 @@ class Settings(BaseModel):
     SUB_TOPIC_MAX_PER_MACRO: int = Field(
         default_factory=lambda: int(os.getenv("SUB_TOPIC_MAX_PER_MACRO", "10"))
     )
+    # v0.6.1 : rétro-classification, consolidation hebdomadaire et commits Git
+    TAXONOMY_BACKFILL_MAX_PER_RUN: int = Field(
+        default_factory=lambda: int(os.getenv("TAXONOMY_BACKFILL_MAX_PER_RUN", "2000"))
+    )
+    TAXONOMY_CONSOLIDATION_INTERVAL_DAYS: int = Field(
+        default_factory=lambda: int(os.getenv("TAXONOMY_CONSOLIDATION_INTERVAL_DAYS", "7"))
+    )
+    SUB_TOPIC_MERGE_SIMILARITY: float = Field(
+        default_factory=lambda: float(os.getenv("SUB_TOPIC_MERGE_SIMILARITY", "0.9"))
+    )
+    SUB_TOPIC_ARCHIVE_DAYS: int = Field(
+        default_factory=lambda: int(os.getenv("SUB_TOPIC_ARCHIVE_DAYS", "30"))
+    )
+    GIT_HISTORY_INITIAL_DAYS: int = Field(
+        default_factory=lambda: int(os.getenv("GIT_HISTORY_INITIAL_DAYS", "365"))
+    )
+    # Adresses e-mail Git de l'utilisateur (en plus du user.email de chaque dépôt)
+    GIT_MY_EMAILS: List[str] = Field(default_factory=lambda: _env_list("GIT_MY_EMAILS", ""))
 
     # --- Injecteur Hippocampe (v0.5.6, E1) : syntaxe pynput GlobalHotKeys ---
     HIPPOCAMPUS_HOTKEY: str = Field(

@@ -304,6 +304,22 @@ def run_defrag_graph() -> None:
     )
 
 
+def run_backfill_taxonomy(limit: Optional[int] = None) -> None:
+    """Rétro-classe l'historique aux niveaux sous-domaine et entités (v0.6.1), puis réécrit Taxonomie_Tags.md."""
+    logger.info("=== Rétro-classification de la taxonomie fractale (v0.6.1) ===")
+    from src.consolidators.taxonomy_consolidator import backfill_taxonomy, write_taxonomy_document
+    from src.database.db_manager import DBManager
+
+    db = DBManager()
+    stats = backfill_taxonomy(db, max_items=limit)
+    write_taxonomy_document(db)
+    logger.info(
+        "Rétro-classification terminée : %d élément(s), %d ligne(s) ; %d élément(s) encore sans sous-domaine. "
+        "Relancer la commande pour poursuivre.",
+        stats["items"], stats["rows"], stats["pending"],
+    )
+
+
 def run_web(port: Optional[int] = None, host: Optional[str] = None) -> None:
     """Lance le serveur FastAPI/Uvicorn du Web Command Center et ouvre le navigateur."""
     import threading
@@ -367,6 +383,7 @@ Exemples d'utilisation :
   python run_exocortex.py --web               # Ouvre le Command Center Web moderne (FastAPI/Uvicorn)
   python run_exocortex.py --all               # Lance démons de fond + Command Center Web au premier plan
   python run_exocortex.py --stop              # Arrête proprement démons, serveur web et dashboard
+  python run_exocortex.py --backfill-taxonomy --limit 500  # Rétro-classe l'historique (sous-domaines, entités)
   python run_exocortex.py --kanban-status     # Affiche l'état du Kanban et actualise AGENT_QUEUE.md
   python run_exocortex.py --next-task         # Dépile la tâche prête la plus prioritaire
   python run_exocortex.py --complete-task EXO-005  # Marque la tâche EXO-005 comme terminée
@@ -390,6 +407,11 @@ Exemples d'utilisation :
     group.add_argument("--ingest-voice", action="store_true", help="Ingère et distille les mémos vocaux de voice_inbox/.")
     group.add_argument("--defrag-graph", action="store_true", help="Exécute le Sommeil Profond pour défragmenter les fiches redondantes.")
     group.add_argument("--stop", action="store_true", help="Arrête proprement démons, serveur web et dashboard.")
+    group.add_argument(
+        "--backfill-taxonomy",
+        action="store_true",
+        help="Rétro-classe l'historique aux niveaux sous-domaine/entités (reprenable, --limit éléments max).",
+    )
     group.add_argument(
         "--import-profile",
         type=str,
@@ -440,6 +462,8 @@ Exemples d'utilisation :
         run_defrag_graph()
     elif args.stop:
         run_stop()
+    elif args.backfill_taxonomy:
+        run_backfill_taxonomy(args.limit)
     elif args.import_profile:
         run_import_profile(args.import_profile)
 

@@ -873,7 +873,7 @@ def initialize_meta_and_concepts(
             )
 
     # 1. Validation de la taxonomie maîtresse fermée
-    ensure_strict_taxonomy_file()
+    ensure_strict_taxonomy_file(db)
 
     # 2. Scanner d'Assainissement & Mode Delta (Skip des ~392 fiches déjà réussies)
     completed_session_ids = scan_and_upgrade_existing_concepts(db)
