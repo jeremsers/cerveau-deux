@@ -127,6 +127,10 @@ class ExecutiveBootloaderSchema(BaseModel):
     last_active_state: str = Field(description="Où l'utilisateur s'est arrêté (heure, exécutable, fichier/sujet exact)")
     immediate_next_steps: List[str] = Field(description="3 à 5 actions concrètes et atomiques pour reprendre en < 2 minutes")
     detected_open_loops: List[OpenLoopItem] = Field(default_factory=list, description="Intentions, bugs ou pistes en suspens détectés")
+    socratic_question: Optional[str] = Field(
+        default=None,
+        description="Une seule question socratique, courte et dérangeante, qui confronte l'utilisateur à une de ses croyances ou obsessions (v0.8.3)",
+    )
 
 
 PROMPT_BOOTLOADER_SYSTEM = """Tu es l'Ingénieur Système et Stratège Cognitif de l'Exocortex.
@@ -966,6 +970,12 @@ class NightConsolidator:
         recent_act_str = "\n".join(recent_act_text_lines) if recent_act_text_lines else "(Aucune activité détaillée enregistrée)"
 
         bootloader_data: Optional[ExecutiveBootloaderSchema] = None
+        try:
+            from src.consolidators.socratic_engine import socratic_context_lines
+
+            socratic_context = "\n".join(socratic_context_lines(self.db))
+        except Exception:
+            socratic_context = ""
         if effective_model and llm_client.is_alive() and (recent_activities or in_prog_tasks or active_concepts):
             bootloader_prompt = (
                 f"Données de fin de journée pour le {date_str} :\n"
@@ -977,7 +987,10 @@ class NightConsolidator:
                 "Remplis le schéma structuré ExecutiveBootloaderSchema :\n"
                 "1. Où l'utilisateur s'est arrêté exactement.\n"
                 "2. 3 à 5 prochaines étapes concrètes et atomiques pour démarrer demain en < 2 min.\n"
-                "3. Détecte les Open Loops (questions non résolues, bugs vus dans les logs/titres, refactorings indispensables)."
+                "3. Détecte les Open Loops (questions non résolues, bugs vus dans les logs/titres, refactorings indispensables).\n"
+                "4. Pose UNE question socratique (socratic_question) qui confronte l'utilisateur à l'une de ses croyances "
+                "ou obsessions ci-dessous, sans complaisance.\n"
+                f"Croyances anciennes et obsessions en cours :\n{socratic_context or '(aucune)'}"
             )
             try:
                 bootloader_data = llm_client.generate_structured(
@@ -1027,6 +1040,15 @@ class NightConsolidator:
             kanban_lines.append(f"- 🎯 **[{t['task_id']}]** {t['title']} (P{t.get('priority', 2)} | {t.get('complexity', 'M')})")
         kanban_block = "\n".join(kanban_lines) if kanban_lines else "- Aucune tâche en cours ou prête dans le Kanban."
 
+        socratic_question = (bootloader_data.socratic_question or "").strip()
+        if not socratic_question:
+            try:
+                from src.consolidators.socratic_engine import socratic_fallback_question
+
+                socratic_question = socratic_fallback_question(self.db)
+            except Exception:
+                socratic_question = "Qu'est-ce qui, dans le travail d'hier, mériterait d'être remis en question ?"
+
         content = f"""# 🚀 Context Bootloader — Reprise Rapide & État Mental
 
 > **Date de consolidation :** `{date_str}`
@@ -1043,6 +1065,9 @@ class NightConsolidator:
 
 ## 4. Tâches Kanban Prioritaires
 {kanban_block}
+
+## 5. Question Socratique du Matin
+> {socratic_question}
 """
         atomic_write_text(bootloader_file, content)
         logger.info("Context Bootloader généré avec succès : %s", bootloader_file.name)
@@ -1144,6 +1169,14 @@ class NightConsolidator:
             refresh_social_stats(self.db)
         except Exception as social_exc:
             logger.warning("Avertissement statistiques sociales : %s", social_exc)
+
+        # Rapport mensuel de biais (v0.8.3) : dès le 1er du mois, pour le mois écoulé
+        try:
+            from src.consolidators.socratic_engine import maybe_generate_monthly_report
+
+            maybe_generate_monthly_report(self.db, use_llm=not self.cpu_only and llm_client.is_alive())
+        except Exception as bias_exc:
+            logger.warning("Avertissement rapport mensuel de biais : %s", bias_exc)
 
         # Passe 2 sociale (v0.8.2) : unités de pensée, tagging, croyances, style et lexique hebdomadaires
         try:

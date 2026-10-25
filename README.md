@@ -139,6 +139,7 @@ Chargez `browser_extension/` comme extension non empaquetée (`chrome://extensio
 | `--ingest-takeout [--limit N]` | Ingestion complète Google Takeout (sessions, empreintes, rafales, distillation Delta, journaux). |
 | `--import-profile FICHIER` | Importe le profil cognitif renvoyé par Gemini Web (mode `web_manual`). |
 | `--ingest-social [--path DOSSIER]` | Importe les exports Discord (paquet officiel) et Messenger (HTML ou JSON) déposés dans `social_raw/` (v0.8.0). |
+| *(MCP)* `challenge_idea` | Avocat du diable historique : contre-arguments de « vous d'il y a un an », sourcés par vos fiches, croyances et anciens messages (v0.8.3 ; aussi `POST /api/socratic/challenge` et l'onglet Cartographie). |
 | `--daemon` | Démon de télémétrie Win32 (et récepteur de l'extension sur 8502). |
 | `--consolidate [--date AAAA-MM-JJ]` | Consolidation nocturne (Passes 0 à 3, Drive). |
 | `--ingest-voice` | Transcrit et distille les mémos de `_System_Buffer/voice_inbox/`. |

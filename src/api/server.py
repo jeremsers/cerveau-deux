@@ -43,7 +43,7 @@ from src.consolidators.night_consolidator import NightConsolidator
 from src.database.db_manager import DBManager, ProjectRecord
 from src.database.graph_rag import HybridGraphRAG, extract_wikilinks
 from src.llm.ollama_client import HardwareProbe, VRAMBusyError, llm_client
-from src.utils.markdown_io import parse_concept_file
+from src.utils.markdown_io import concept_note_activity, parse_concept_file
 from src.utils.cognitive_metrics import (
     CHARS_PER_OUTPUT_MIN,
     CHAT_TURN_INPUT_MIN,
@@ -97,6 +97,11 @@ class TaskCreateRequest(BaseModel):
 
 class TaskStatusUpdateRequest(BaseModel):
     status: str = Field(..., description="Nouveau statut Kanban")
+
+
+class SocraticChallengeRequest(BaseModel):
+    idea: str = Field(..., min_length=10, max_length=4000, description="Idée à confronter à votre passé")
+    min_age_months: Optional[int] = Field(None, ge=0, le=120, description="Ancienneté minimale des messages opposés")
 
 
 class SpecIngestRequest(BaseModel):
@@ -361,26 +366,6 @@ def _period_start(days: Optional[int]) -> Optional[str]:
     return (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d 00:00:00")
 
 
-def _concept_note_rows(start: Optional[str]) -> List[Dict[str, Any]]:
-    """Fiches de 02_Concepts/ créées ou enrichies depuis `start`, avec leur pilier et sous-domaine (v0.6.2)."""
-    start_day = start[:10] if start else ""
-    rows: List[Dict[str, Any]] = []
-    for path in settings.CONCEPTS_DIR.glob("*.md"):
-        try:
-            fm = parse_concept_file(path).frontmatter
-        except Exception:
-            continue
-        if (fm.updated_at or fm.created_at or "") < start_day:
-            continue
-        rows.append({
-            "semantic_topic": fm.semantic_topic,
-            "sub_topic": (fm.model_extra or {}).get("sub_topic"),
-            "created_in_period": (fm.created_at or "") >= start_day,
-            "minutes": fm.total_time_invested_min,
-        })
-    return rows
-
-
 @app.get("/api/telemetry/hierarchy")
 def get_telemetry_hierarchy(days: Optional[int] = Query(None, ge=1, le=3650)) -> Dict[str, Any]:
     """Hiérarchie Pilier → Sous-domaine → Entité → Mode (minutes), pour le sunburst multi-échelle."""
@@ -396,7 +381,7 @@ def get_telemetry_crystallization(days: Optional[int] = Query(30, ge=1, le=3650)
     start = _period_start(days)
     sources = db.fetch_crystallization_sources(start)
     rows = build_crystallization_matrix(
-        sources["activity"], sources["footprints"], sources["chats"], sources["commits"], _concept_note_rows(start)
+        sources["activity"], sources["footprints"], sources["chats"], sources["commits"], concept_note_activity(start)
     )
     return {
         "days": days,
@@ -817,6 +802,21 @@ def get_concept_by_slug(slug: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.error("Erreur lors de la lecture du concept %s : %s", target_path, exc)
         raise HTTPException(status_code=500, detail=f"Erreur de lecture : {exc}")
+
+
+@app.post("/api/socratic/challenge")
+def socratic_challenge(req: SocraticChallengeRequest) -> Dict[str, Any]:
+    """
+    Avocat du diable historique (v0.8.3) : contre-arguments de « vous d'il y a un an », sourcés par
+    vos fiches, vos croyances et vos anciens messages. Verrou VRAM interactif : 503 si le GPU est pris.
+    """
+    from src.consolidators.socratic_engine import challenge_idea
+
+    try:
+        with llm_client.vram_session(timeout=5.0):
+            return challenge_idea(_get_read_db(), req.idea, req.min_age_months, graph_rag=_get_graph_rag())
+    except VRAMBusyError as exc:
+        raise HTTPException(status_code=503, detail=f"GPU occupé, réessayez plus tard : {exc}")
 
 
 @app.get("/api/sources/{slug}")

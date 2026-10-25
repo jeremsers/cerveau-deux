@@ -1211,6 +1211,55 @@ function renderSocialView(data) {
 }
 
 // =============================================================================
+// AVOCAT DU DIABLE HISTORIQUE (v0.8.3)
+// =============================================================================
+
+async function runSocraticChallenge() {
+  const idea = (document.getElementById("socratic-idea-input")?.value || "").trim();
+  const status = document.getElementById("socratic-status");
+  const out = document.getElementById("socratic-result");
+  if (idea.length < 10) {
+    showToast("Décrivez l'idée en une phrase au moins.", "warning");
+    return;
+  }
+  status.innerText = "Recherche dans votre passé et génération (26B)…";
+  out.innerHTML = "";
+  try {
+    const data = await apiPost("/api/socratic/challenge", { idea });
+    status.innerText = data.error ? data.error : `Extraits antérieurs au ${data.cutoff} mobilisés : ${(data.context || []).length}.`;
+    renderSocraticChallenge(data);
+  } catch (err) {
+    status.innerText = "";
+    showToast(`Avocat du diable indisponible : ${err.message}`, "error");
+  }
+}
+
+function renderSocraticChallenge(data) {
+  const out = document.getElementById("socratic-result");
+  const ch = data.challenge;
+  const byLabel = Object.fromEntries((data.context || []).map((c) => [c.label, c]));
+  let html = "";
+  if (ch) {
+    html += `<div class="p-3 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-100">${esc(ch.past_self_verdict)}</div>`;
+    html += (ch.counter_arguments || []).map((a) => `
+      <div class="p-3 bg-cyber-900 border border-cyber-700 rounded-lg space-y-1">
+        <div class="flex justify-between gap-2"><span class="text-slate-100">${esc(a.argument)}</span>
+          <span class="text-[10px] font-mono text-rose-300 shrink-0">${esc(a.strength)}</span></div>
+        <div class="text-[10px] font-mono text-slate-500">${(a.sources || []).map((s) => `[${esc(s)}] ${esc((byLabel[s] || {}).date || "")}`).join(" · ")}</div>
+      </div>`).join("");
+    if ((ch.blind_spots || []).length) {
+      html += `<div class="text-slate-300"><span class="font-semibold">Angles morts :</span><ul class="list-disc pl-5">${ch.blind_spots.map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>`;
+    }
+    html += `<div class="text-cyber-cyan font-semibold">❓ ${esc(ch.question)}</div>`;
+  }
+  if ((data.context || []).length) {
+    html += `<details class="text-slate-400"><summary class="cursor-pointer">Extraits de votre passé (${data.context.length})</summary>
+      <div class="space-y-1 mt-2">${data.context.map((c) => `<div><span class="font-mono text-slate-500">[${esc(c.label)}] ${esc(c.kind)} ${esc(c.date)}</span> ${esc(c.text)}</div>`).join("")}</div></details>`;
+  }
+  out.innerHTML = html;
+}
+
+// =============================================================================
 // VUE 5 : EXPLORATEUR ÉPISTÉMIQUE (CHATS & EMPREINTES)
 // =============================================================================
 
@@ -1757,6 +1806,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   document.getElementById("scales-obsession-level")?.addEventListener("change", loadScalesObsessions);
   document.getElementById("social-period")?.addEventListener("change", loadSocialView);
+  document.getElementById("btn-socratic-challenge")?.addEventListener("click", runSocraticChallenge);
 
   // 4. Événements Vue 1 : Chronologie
   document.getElementById("timeline-date-select")?.addEventListener("change", (e) => {

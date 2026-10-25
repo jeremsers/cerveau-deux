@@ -29,7 +29,7 @@
       <div>
         <div class="flex items-center gap-2">
           <span class="font-bold tracking-wider text-sm text-slate-100">EXOCORTEX</span>
-          <span class="text-xs px-2 py-0.5 rounded bg-cyber-cyan/10 text-cyber-cyan font-mono border border-cyber-cyan/30">v0.8.2 SOTA</span>
+          <span class="text-xs px-2 py-0.5 rounded bg-cyber-cyan/10 text-cyber-cyan font-mono border border-cyber-cyan/30">v0.8.3 SOTA</span>
         </div>
         <p class="text-[11px] text-slate-400 font-mono tracking-tight">Command Center Cognitif & Télémétrie</p>
       </div>
@@ -305,6 +305,18 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- Avocat du diable historique (v0.8.3) -->
+      <div class="cyber-card p-4 space-y-3">
+        <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-2"><span>😈</span><span>Avocat du diable : vous d'il y a un an</span></h3>
+        <p class="text-xs text-slate-400">Une idée, une décision, une conviction : elle est confrontée à vos fiches, à vos prises de position datées et à vos messages d'il y a plusieurs mois.</p>
+        <textarea id="socratic-idea-input" rows="3" maxlength="4000" class="w-full bg-cyber-900 border border-cyber-700 text-slate-200 text-xs rounded-lg px-3 py-2 focus:border-cyber-cyan outline-none" placeholder="Ex. : je vais réécrire tout le backend en Rust ce mois-ci."></textarea>
+        <div class="flex items-center gap-3">
+          <button id="btn-socratic-challenge" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-rose-500/20 border border-rose-500/50 text-rose-200 hover:bg-rose-500/30">Me contredire</button>
+          <span id="socratic-status" class="text-[11px] text-slate-500"></span>
+        </div>
+        <div id="socratic-result" class="space-y-3 text-xs"></div>
       </div>
     </section>
 

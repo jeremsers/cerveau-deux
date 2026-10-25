@@ -244,6 +244,22 @@ def mcp_get_kanban_queue(
     }
 
 
+def mcp_challenge_idea(
+    idea: str,
+    min_age_months: Optional[int] = None,
+    db_manager: Optional[DBManager] = None,
+) -> Dict[str, Any]:
+    """Avocat du diable historique (v0.8.3) : contre-arguments sourcés par votre propre passé."""
+    from src.consolidators.socratic_engine import challenge_idea
+
+    db = db_manager or DBManager(read_only=True)
+    try:
+        with llm_client.vram_session(timeout=10.0):
+            return challenge_idea(db, idea, min_age_months, graph_rag=_shared_graph_rag(db_manager))
+    except VRAMBusyError as exc:
+        return {"error": f"GPU occupé par un autre processus Exocortex : {exc}", "idea": idea, "context": [], "challenge": None}
+
+
 # Alias pour conformité aux spécifications fonctionnelles
 search_exocortex_concepts = mcp_search_concepts
 get_concept_note = mcp_get_concept_note
@@ -341,6 +357,24 @@ MCP_TOOLS_SPEC = [
             },
         },
     },
+    {
+        "name": "challenge_idea",
+        "description": "Avocat du diable historique : oppose à une idée les contre-arguments de l'utilisateur d'il y a un an, sourcés par ses fiches, ses croyances datées et ses anciens messages.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "idea": {
+                    "type": "string",
+                    "description": "Idée, décision ou conviction à mettre à l'épreuve",
+                },
+                "min_age_months": {
+                    "type": "integer",
+                    "description": "Ancienneté minimale (en mois) des messages opposés (défaut : SOCRATIC_MIN_AGE_MONTHS)",
+                },
+            },
+            "required": ["idea"],
+        },
+    },
 ]
 
 
@@ -359,7 +393,7 @@ def build_tool_functions(
     concepts_dir: Optional[Path] = None,
 ) -> Dict[str, Callable[..., Dict[str, Any]]]:
     """
-    Table UNIQUE nom -> fonction typée des 5 outils (v0.5.4, B10). Les deux chemins (FastMCP du SDK
+    Table UNIQUE nom -> fonction typée des outils (v0.5.4, B10 ; `challenge_idea` en v0.8.3). Les deux chemins (FastMCP du SDK
     officiel et boucle JSON-RPC autonome) l'utilisent : mêmes noms, mêmes paramètres, mêmes résultats.
     """
     def search_exocortex_concepts(
@@ -379,12 +413,16 @@ def build_tool_functions(
     def get_active_kanban_queue(project_id: str = "exocortex") -> Dict[str, Any]:
         return mcp_get_kanban_queue(project_id, db_manager)
 
+    def challenge_idea(idea: str, min_age_months: Optional[int] = None) -> Dict[str, Any]:
+        return mcp_challenge_idea(idea, min_age_months, db_manager)
+
     functions = {
         "search_exocortex_concepts": search_exocortex_concepts,
         "get_concept_note": get_concept_note,
         "get_recent_episodic_telemetry": get_recent_episodic_telemetry,
         "get_session_history": get_session_history,
         "get_active_kanban_queue": get_active_kanban_queue,
+        "challenge_idea": challenge_idea,
     }
     assert set(functions) == {spec["name"] for spec in MCP_TOOLS_SPEC}
     return functions

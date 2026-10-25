@@ -2856,8 +2856,16 @@ class DBManager:
     # ==========================================================================
 
     @staticmethod
-    def _since_clause(column: str, start: Optional[str], prefix: str = "AND") -> Tuple[str, List[Any]]:
-        return (f" {prefix} {column} >= ?", [start]) if start else ("", [])
+    def _since_clause(column: str, start: Optional[str], prefix: str = "AND", end: Optional[str] = None) -> Tuple[str, List[Any]]:
+        """Filtre « column >= start » (et « < end » si fourni), préfixé par AND ou WHERE."""
+        parts, params = [], []
+        if start:
+            parts.append(f"{column} >= ?")
+            params.append(start)
+        if end:
+            parts.append(f"{column} < ?")
+            params.append(end)
+        return (f" {prefix} {' AND '.join(parts)}", params) if parts else ("", [])
 
     def fetch_hierarchy_rows(self, start: Optional[str] = None) -> List[Dict[str, Any]]:
         """Durées d'activité classées, groupées par pilier, sous-domaine, entités et mode."""
@@ -2880,12 +2888,12 @@ class DBManager:
         except (TypeError, ValueError):
             return None
 
-    def fetch_crystallization_sources(self, start: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
-        """Entrées et sorties par (pilier, sous-domaine) : activité, empreintes, sessions, commits."""
-        act_clause, act_params = self._since_clause("timestamp_start", start)
-        fp_clause, fp_params = self._since_clause("timestamp", start)
-        chat_clause, chat_params = self._since_clause("timestamp_start", start, prefix="WHERE")
-        git_clause, git_params = self._since_clause("timestamp", start)
+    def fetch_crystallization_sources(self, start: Optional[str] = None, end: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+        """Entrées et sorties par (pilier, sous-domaine) : activité, empreintes, sessions, commits (période [start, end[)."""
+        act_clause, act_params = self._since_clause("timestamp_start", start, end=end)
+        fp_clause, fp_params = self._since_clause("timestamp", start, end=end)
+        chat_clause, chat_params = self._since_clause("timestamp_start", start, prefix="WHERE", end=end)
+        git_clause, git_params = self._since_clause("timestamp", start, end=end)
         with self.get_ro_connection() as conn:
             activity = conn.execute(
                 f"""

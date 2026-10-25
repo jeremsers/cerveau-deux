@@ -476,6 +476,9 @@ class Settings(BaseModel):
     SOCIAL_STYLE_REFRESH_DAYS: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_STYLE_REFRESH_DAYS", "7")))
     SOCIAL_GOLD_EXAMPLES: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_GOLD_EXAMPLES", "50")))
     # Profil de style, lexique et axiomes injectés dans 00_CORE (catégories DRIVE_EXCLUDED_TOPICS toujours retirées)
+    # Moteur dialectique (v0.8.3) : ancienneté minimale du « passé » opposé à une idée, taille du contexte
+    SOCRATIC_MIN_AGE_MONTHS: int = Field(default_factory=lambda: int(os.getenv("SOCRATIC_MIN_AGE_MONTHS", "6")))
+    SOCRATIC_MAX_CONTEXT_ITEMS: int = Field(default_factory=lambda: int(os.getenv("SOCRATIC_MAX_CONTEXT_ITEMS", "8")))
     DRIVE_INCLUDE_STYLE_PROFILE: bool = Field(
         default_factory=lambda: os.getenv("DRIVE_INCLUDE_STYLE_PROFILE", "true").strip().lower() in ("1", "true", "yes", "oui")
     )
@@ -647,6 +650,11 @@ class Settings(BaseModel):
     @property
     def AXIOMS_PATH(self) -> Path:
         return self.META_DIR / "Axiomes.md"
+
+    @property
+    def REPORTS_DIR(self) -> Path:
+        """Rapports mensuels de biais (v0.8.3)."""
+        return self.META_DIR / "Rapports"
 
     @property
     def SOURCES_DIR(self) -> Path:

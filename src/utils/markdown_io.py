@@ -227,6 +227,32 @@ def taxonomy_frontmatter(sub_topic: Optional[str], entities: Optional[List[str]]
     return fields
 
 
+def concept_note_activity(start: Optional[str] = None, end: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Fiches de 02_Concepts/ créées ou enrichies sur la période [start, end[ (dates AAAA-MM-JJ…), avec
+    pilier, sous-domaine et temps investi : sorties de la matrice Consommation vs Cristallisation (v0.6.2).
+    """
+    from src.config import settings
+
+    start_day, end_day = (start or "")[:10], (end or "")[:10]
+    rows: List[Dict[str, Any]] = []
+    for path in settings.CONCEPTS_DIR.glob("*.md"):
+        try:
+            fm = parse_concept_file(path).frontmatter
+        except Exception:
+            continue
+        touched = fm.updated_at or fm.created_at or ""
+        if touched < start_day or (end_day and (fm.created_at or "") >= end_day):
+            continue
+        rows.append({
+            "semantic_topic": fm.semantic_topic,
+            "sub_topic": (fm.model_extra or {}).get("sub_topic"),
+            "created_in_period": (fm.created_at or "") >= start_day,
+            "minutes": fm.total_time_invested_min,
+        })
+    return rows
+
+
 def strip_llm_callouts(markdown: str) -> str:
     """Retire les callouts [!abstract] qu'un LLM aurait écrits dans un corps (réservés à la télémétrie)."""
     return _ABSTRACT_CALLOUT_RE.sub("", markdown or "").strip()

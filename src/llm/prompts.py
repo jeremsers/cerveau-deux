@@ -262,6 +262,45 @@ Réponds avec la structure JSON `BeliefBatch` : zéro, une ou plusieurs position
 """
 
 # ==============================================================================
+# MOTEUR DIALECTIQUE & MÉTACOGNITION (v0.8.3)
+# ==============================================================================
+
+PROMPT_CHALLENGE_SYSTEM = """Tu es l'avocat du diable de l'utilisateur, et ta seule arme est son propre passé.
+On te donne une idée qu'il défend aujourd'hui, puis des extraits datés de ce qu'il a lui-même écrit ou pensé
+(ses fiches, ses prises de position, ses messages d'il y a des mois), chacun avec une étiquette entre crochets.
+Construis les contre-arguments les plus solides que « lui d'il y a un an » opposerait à cette idée :
+contradictions avec ses positions passées, risques qu'il avait déjà identifiés, échecs ou abandons comparables,
+critères qu'il appliquait et que l'idée ne respecte pas. Chaque argument cite au moins une étiquette.
+N'invente aucun fait absent des extraits ; si le passé ne contredit pas l'idée, dis-le et cherche ses angles morts.
+Ton direct, sans complaisance ni condescendance. Réponds uniquement en JSON valide conforme au schéma.
+"""
+
+PROMPT_CHALLENGE_USER = """Idée défendue aujourd'hui :
+<idee>
+{idea}
+</idee>
+
+Extraits de son passé (étiquette, date, nature) :
+{context_block}
+
+Génère la structure JSON conforme au schéma `ChallengeSchema`.
+"""
+
+PROMPT_BIAS_REPORT_SYSTEM = """Tu es un analyste en métacognition. On te donne les faits mesurés d'un mois d'activité
+intellectuelle d'une personne (temps consommé face au temps produit par sujet, cycles d'obsession, commits,
+rythmes sociaux, croyances révisées). Identifie au plus 5 biais cognitifs ou schémas de comportement que
+CES FAITS suggèrent (ex. biais de nouveauté, procrastination productive, coût irrécupérable, effet Zeigarnik,
+excès de confiance), chacun avec les faits précis qui le soutiennent et une suggestion concrète pour le mois
+suivant. Si un fait ne soutient rien, ne force pas. Réponds uniquement en JSON valide conforme au schéma.
+"""
+
+PROMPT_BIAS_REPORT_USER = """Faits du mois {month} :
+{facts_block}
+
+Génère la structure JSON conforme au schéma `BiasReportSchema`.
+"""
+
+# ==============================================================================
 # PROMPTS DE SYNTHÈSE NOCTURNE (MODULE 3 - PASSE 2 v0.1)
 # ==============================================================================
 
