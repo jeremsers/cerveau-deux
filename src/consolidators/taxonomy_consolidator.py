@@ -92,12 +92,16 @@ def backfill_taxonomy(db: DBManager, max_items: Optional[int] = None, use_llm: b
     """
     Reclasse aux niveaux 2 et 3 l'historique déjà rangé dans un pilier, par lots de
     BACKFILL_BATCH_SIZE éléments et au plus `max_items` éléments (TAXONOMY_BACKFILL_MAX_PER_RUN).
-    Avec LLM : un élément lu par le modèle sans sous-domaine proposé va dans « Divers » ; un lot en
-    échec reste à traiter au prochain passage. Sans LLM (ou GPU occupé) : seuls les éléments dont le
-    texte contient un sous-domaine existant sont rattachés.
+    Un élément sans proposition exploitable (oublié par le modèle, intitulé générique, lot en échec)
+    reste à classer pour le prochain passage. Sans LLM (ou GPU occupé) : seuls les éléments dont le
+    texte contient un sous-domaine existant sont rattachés. Chaque élément est enregistré dès qu'il est
+    classé : une interruption (Ctrl+C) ne perd rien et le bilan est tout de même affiché.
     """
+    from tqdm import tqdm
+
     budget = max_items if max_items is not None else settings.TAXONOMY_BACKFILL_MAX_PER_RUN
-    stats = {"items": 0, "rows": 0, "llm_batches": 0, "cpu_matched": 0, "pending": 0}
+    stats = {"items": 0, "rows": 0, "llm_batches": 0, "cpu_matched": 0, "pending": 0, "interrupted": 0}
+    labels = {"activity": "signatures d'activité", "session": "sessions de chat", "cluster": "rafales Search/YouTube"}
     llm_ready = use_llm and llm_client.is_alive()
     session = llm_client.vram_session() if llm_ready else nullcontext()
     try:
@@ -112,6 +116,11 @@ def backfill_taxonomy(db: DBManager, max_items: Optional[int] = None, use_llm: b
                 break
             candidates = db.get_taxonomy_backfill_candidates(kind, limit=budget)
             budget -= len(candidates)
+            if not candidates:
+                continue
+            logger.info("Rétro-classification : %d %s à traiter (%s).", len(candidates), labels[kind],
+                        "modèle local" if llm_ready else "correspondance CPU seulement")
+            progress = tqdm(total=len(candidates), desc=f"Rétro-classification ({labels[kind]})", unit="élément")
             for start in range(0, len(candidates), BACKFILL_BATCH_SIZE):
                 batch = candidates[start:start + BACKFILL_BATCH_SIZE]
                 proposals: Dict[str, BackfillItem] = {}
@@ -130,9 +139,9 @@ def backfill_taxonomy(db: DBManager, max_items: Optional[int] = None, use_llm: b
                     macro = item["semantic_topic"]
                     prop = proposals.get(str(i))
                     if prop:
-                        raw_sub, raw_entities = prop.sub_topic or SUB_TOPIC_FALLBACK, prop.entities
+                        raw_sub, raw_entities = prop.sub_topic, prop.entities
                     elif llm_answered:
-                        raw_sub, raw_entities = SUB_TOPIC_FALLBACK, []
+                        raw_sub, raw_entities = None, []
                     else:
                         existing = [r["sub_topic"] for r in db.get_sub_topics(macro)]
                         raw_sub, raw_entities = cpu_match_sub_topic(item.get("text") or "", existing), []
@@ -147,6 +156,11 @@ def backfill_taxonomy(db: DBManager, max_items: Optional[int] = None, use_llm: b
                         continue
                     stats["rows"] += db.apply_taxonomy_backfill(kind, item, sub, entities)
                     stats["items"] += 1
+                progress.update(len(batch))
+            progress.close()
+    except KeyboardInterrupt:
+        stats["interrupted"] = 1
+        logger.warning("Rétro-classification interrompue : les éléments déjà classés sont enregistrés, la suite reprendra au prochain lancement.")
     finally:
         session.__exit__(None, None, None)
         if llm_ready:

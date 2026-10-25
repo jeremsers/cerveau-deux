@@ -304,13 +304,16 @@ def run_defrag_graph() -> None:
     )
 
 
-def run_backfill_taxonomy(limit: Optional[int] = None) -> None:
+def run_backfill_taxonomy(limit: Optional[int] = None, reset_divers: bool = False) -> None:
     """Rétro-classe l'historique aux niveaux sous-domaine et entités (v0.6.1), puis réécrit Taxonomie_Tags.md."""
     logger.info("=== Rétro-classification de la taxonomie fractale (v0.6.1) ===")
     from src.consolidators.taxonomy_consolidator import backfill_taxonomy, write_taxonomy_document
     from src.database.db_manager import DBManager
 
     db = DBManager()
+    if reset_divers:
+        reset = db.reset_fallback_sub_topics()
+        logger.info("Éléments rangés dans « Divers » remis à classer : %s", reset)
     stats = backfill_taxonomy(db, max_items=limit)
     write_taxonomy_document(db)
     logger.info(
@@ -438,6 +441,11 @@ Exemples d'utilisation :
     parser.add_argument("--date", type=str, default=None, help="Date optionnelle pour la consolidation (YYYY-MM-DD).")
     parser.add_argument("--limit", type=int, default=None, help="Limite optionnelle de sessions à distiller lors du Takeout.")
     parser.add_argument("--project", type=str, default=None, help="Filtrer par project_id (ex: exocortex).")
+    parser.add_argument(
+        "--reset-divers",
+        action="store_true",
+        help="Avec --backfill-taxonomy : remet à classer les éléments rangés dans « Divers » avant de reclasser.",
+    )
     parser.add_argument("--path", type=str, default=None, help="Dossier d'exports pour --ingest-social (défaut : SOCIAL_RAW_DIR).")
     parser.add_argument("--port", type=int, default=None, help=f"Port d'écoute du serveur Web (défaut: {settings.WEB_GUI_PORT}).")
     parser.add_argument("--host", type=str, default=None, help=f"Hôte d'écoute du serveur Web (défaut: {settings.WEB_GUI_HOST}).")
@@ -480,7 +488,7 @@ Exemples d'utilisation :
     elif args.stop:
         run_stop()
     elif args.backfill_taxonomy:
-        run_backfill_taxonomy(args.limit)
+        run_backfill_taxonomy(args.limit, reset_divers=args.reset_divers)
     elif args.ingest_social:
         run_ingest_social(args.path)
     elif args.import_profile:

@@ -36,6 +36,7 @@ PROMPT_DYNAMIC_TAXONOMY_RULE = PROMPT_STRICT_TAXONOMY_RULE
 PROMPT_SUB_TOPIC_RULE = """NIVEAUX 2 ET 3 DE LA TAXONOMIE FRACTALE :
 - `sub_topic` : sous-domaine précis À L'INTÉRIEUR du pilier choisi (1 à 3 mots, ex : "Agents_LLM", "Homelab_Docker").
   Réutilise en priorité un sous-domaine existant du pilier listé ci-dessous ; n'en propose un nouveau que si aucun ne convient.
+  N'utilise JAMAIS d'intitulé fourre-tout (« Divers », « Autre », « Général ») : nomme toujours le sujet précis.
 - `entities` : 0 à 5 entités nommées précises (outils, bibliothèques, projets, œuvres, personnes publiques) sous leur nom canonique
   (ex : "LanceDB", "Ollama", "Dark Souls III"). Jamais de termes génériques (« code », « projet », « python » seul).
 Sous-domaines existants par pilier :

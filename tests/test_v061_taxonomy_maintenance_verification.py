@@ -72,16 +72,82 @@ def test_backfill_with_llm_writes_levels_and_is_resumable(exo_env, monkeypatch):
     assert backfill_taxonomy(db)["items"] == 0 and len(calls) == 1
 
 
-def test_backfill_item_seen_without_proposal_goes_to_divers(exo_env, monkeypatch):
-    from src.consolidators.taxonomy_consolidator import BackfillBatch, backfill_taxonomy
+def test_backfill_without_usable_proposal_stays_pending(exo_env, monkeypatch):
+    """
+    v0.9.1 (correctif) : un élément oublié par le modèle ou classé dans un intitulé générique reste
+    à classer, au lieu d'être rangé dans « Divers » (le modèle recopiait ensuite « Divers » partout).
+    """
+    from src.consolidators.taxonomy_consolidator import BackfillBatch, BackfillItem, backfill_taxonomy
 
     db = exo_env.db
     _activity(db, "fenêtre obscure")
+    _activity(db, "autre fenêtre", hour=10)
     monkeypatch.setattr(llm_client, "is_alive", mock.MagicMock(return_value=True))
-    monkeypatch.setattr(llm_client, "generate_structured", lambda **kw: BackfillBatch(items=[]))
-    backfill_taxonomy(db)
+    monkeypatch.setattr(llm_client, "generate_structured", lambda **kw: BackfillBatch(items=[BackfillItem(item_id="1", sub_topic="Divers")]))
+    stats = backfill_taxonomy(db)
+    assert stats["items"] == 0 and stats["pending"] == 2
     with db.get_connection() as conn:
-        assert conn.execute("SELECT sub_topic FROM raw_activity;").fetchone()[0] == "Divers"
+        assert {r[0] for r in conn.execute("SELECT sub_topic FROM raw_activity;")} == {None}
+    assert db.get_sub_topics(IA) == []
+
+
+def test_generic_sub_topics_refused_and_hidden_from_prompt(exo_env):
+    db = exo_env.db
+    for generic in ("Divers", "autre", "Général", "Misc"):
+        assert db.resolve_sub_topic(IA, generic) is None
+    assert db.resolve_sub_topic(IA, "Agents LLM") == "Agents_LLM"
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO sub_topics (macro_topic, sub_topic, created_at, last_seen) VALUES (?, 'Divers', '2026-10-01', '2026-10-01');", (IA,))
+    block = db.format_sub_topics_for_prompt()
+    assert "Agents_LLM" in block and "Divers" not in block
+    from src.llm.prompts import build_sub_topic_rule
+
+    assert "JAMAIS d'intitulé fourre-tout" in build_sub_topic_rule(block)
+
+
+def test_reset_fallback_sub_topics(exo_env):
+    db = exo_env.db
+    rid = _activity(db, "x")
+    db.insert_chat_sessions_batch([ChatSessionRecord(session_id="s1", timestamp_start=datetime(2026, 10, 1), timestamp_end=datetime(2026, 10, 1),
+                                                     turn_count=1, user_char_count=10, summary="x")])
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO sub_topics (macro_topic, sub_topic, created_at, last_seen) VALUES (?, 'Divers', '2026-10-01', '2026-10-01');", (IA,))
+        conn.execute("UPDATE raw_activity SET sub_topic = 'Divers' WHERE id = ?;", (rid,))
+        conn.execute("UPDATE chat_sessions SET sub_topic = 'Divers';")
+    assert db.reset_fallback_sub_topics() == {"raw_activity": 1, "chat_sessions": 1, "historical_footprints": 0, "sub_topics": 1}
+    assert db.get_sub_topics() == []
+
+
+def test_session_candidates_include_note_titles(exo_env):
+    db = exo_env.db
+    db.insert_chat_sessions_batch([ChatSessionRecord(session_id="s1", timestamp_start=datetime(2026, 10, 1), timestamp_end=datetime(2026, 10, 1),
+                                                     turn_count=1, user_char_count=10, summary="les plaisirs difficiles sont ils")])
+    db.update_session_distillation_metadata("s1", ["Philo_et_Epistemologie"], ["deconstruction-isomorphisme-effort-souffrance"],
+                                            summary="les plaisirs difficiles sont ils")
+    item = db.get_taxonomy_backfill_candidates("session")[0]
+    assert item["text"] == "les plaisirs difficiles sont ils — Fiche : deconstruction isomorphisme effort souffrance"
+
+
+def test_backfill_interruption_keeps_progress(exo_env, monkeypatch):
+    from src.consolidators.taxonomy_consolidator import BackfillBatch, BackfillItem, backfill_taxonomy
+    from src.consolidators import taxonomy_consolidator as tc
+
+    db = exo_env.db
+    for h in range(9, 9 + 2 * tc.BACKFILL_BATCH_SIZE):
+        _activity(db, f"fenêtre {h}", hour=h % 24)
+    calls = []
+
+    def fake(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return BackfillBatch(items=[BackfillItem(item_id=str(i), sub_topic="Agents LLM") for i in range(tc.BACKFILL_BATCH_SIZE)])
+
+    monkeypatch.setattr(llm_client, "is_alive", mock.MagicMock(return_value=True))
+    monkeypatch.setattr(llm_client, "generate_structured", fake)
+    stats = backfill_taxonomy(db)
+    assert stats["interrupted"] == 1 and stats["items"] == tc.BACKFILL_BATCH_SIZE
+    assert len(db.get_taxonomy_backfill_candidates("activity")) == tc.BACKFILL_BATCH_SIZE
 
 
 def test_backfill_failed_batch_stays_pending(exo_env, monkeypatch):
@@ -136,7 +202,8 @@ def test_backfill_cli_registered():
 
     assert hasattr(run_exocortex, "run_backfill_taxonomy")
     src = open(run_exocortex.__file__, encoding="utf-8").read()
-    assert '"--backfill-taxonomy"' in src
+    assert '"--backfill-taxonomy"' in src and '"--reset-divers"' in src
+    assert "run_backfill_taxonomy(args.limit, reset_divers=args.reset_divers)" in src
 
 
 # ==============================================================================

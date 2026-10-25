@@ -120,6 +120,8 @@ def _keyword_matches(keyword: str, tokens: List[str]) -> bool:
 # ==============================================================================
 
 SUB_TOPIC_FALLBACK = "Divers"
+# Intitulés génériques qu'un modèle propose faute de mieux : jamais acceptés comme sous-domaine (v0.9.1)
+GENERIC_SUB_TOPICS = {"divers", "autre", "autres", "general", "generalites", "misc", "inconnu", "non_classe", "a_trier", "varie", "varies"}
 _SUB_TOPIC_STOPWORDS = {"et", "de", "des", "du", "la", "le", "les", "and", "of", "the", "a", "en", "pour"}
 _GENERIC_ENTITIES = {"python", "code", "projet", "test", "tests", "fichier", "document", "page", "web", "app", "application"}
 

@@ -22,6 +22,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from pydantic import BaseModel, Field
 
 from src.config import (
+    GENERIC_SUB_TOPICS,
     SUB_TOPIC_FALLBACK,
     canonical_sub_topic,
     entity_key,
@@ -1317,6 +1318,9 @@ class DBManager:
         """
         if not raw_sub_topic or not macro_topic or macro_topic == "A_Trier":
             return None
+        # Proposition générique (« Divers », « Autre »…) : pas de niveau 2 plutôt qu'un fourre-tout
+        if (canonical_sub_topic(raw_sub_topic) or "").lower() in GENERIC_SUB_TOPICS:
+            return None
         ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
         with self.get_connection() as conn:
             merged = conn.execute(
@@ -1421,7 +1425,9 @@ class DBManager:
         """Liste compacte des sous-domaines actifs par pilier, injectée dans les prompts de classification."""
         grouped: Dict[str, List[str]] = {}
         for row in self.get_sub_topics():
-            grouped.setdefault(row["macro_topic"], []).append(row["sub_topic"])
+            # « Divers » n'est jamais proposé au modèle : il le recopierait au lieu de nommer le sujet
+            if row["sub_topic"] != SUB_TOPIC_FALLBACK:
+                grouped.setdefault(row["macro_topic"], []).append(row["sub_topic"])
         if not grouped:
             return "(aucun sous-domaine encore défini : propose-en un court et réutilisable)"
         return "\n".join(f"- {macro} : {', '.join(subs)}" for macro, subs in sorted(grouped.items()))
@@ -1589,7 +1595,7 @@ class DBManager:
             if kind == "session":
                 rows = conn.execute(
                     """
-                    SELECT session_id AS item_key, extracted_topics_json, summary
+                    SELECT session_id AS item_key, extracted_topics_json, summary, generated_notes_json
                     FROM chat_sessions
                     WHERE sub_topic IS NULL AND distillation_status = 'success'
                       AND extracted_topics_json IS NOT NULL AND extracted_topics_json NOT IN ('[]', '')
@@ -1604,7 +1610,14 @@ class DBManager:
                     except ValueError:
                         macro = None
                     if macro and macro != "A_Trier":
-                        result.append({"item_key": r["item_key"], "semantic_topic": macro, "text": r["summary"] or ""})
+                        # Le résumé n'est que le début du premier prompt : les titres des fiches distillées
+                        # disent bien mieux de quoi la session traite
+                        try:
+                            notes = [n.replace("-", " ") for n in json.loads(r["generated_notes_json"] or "[]")]
+                        except ValueError:
+                            notes = []
+                        text = (r["summary"] or "") + (f" — Fiche : {'; '.join(notes)}" if notes else "")
+                        result.append({"item_key": r["item_key"], "semantic_topic": macro, "text": text})
                 return result
             if kind == "cluster":
                 rows = conn.execute(
@@ -1620,6 +1633,19 @@ class DBManager:
                 ).fetchall()
                 return [{**dict(r), "text": (r["text"] or "")[:600]} for r in rows]
         raise ValueError(f"Type d'élément inconnu : {kind}")
+
+    def reset_fallback_sub_topics(self) -> Dict[str, int]:
+        """
+        Remet « à classer » (sous-domaine vide) les éléments rangés dans « Divers » et retire ces sous-domaines
+        du registre ; la rétro-classification les reprend ensuite. Les entités déjà relevées sont conservées.
+        """
+        counts: Dict[str, int] = {}
+        with self.get_connection() as conn:
+            for table in ("raw_activity", "chat_sessions", "historical_footprints"):
+                counts[table] = conn.execute(f"UPDATE {table} SET sub_topic = NULL WHERE sub_topic = ?;", (SUB_TOPIC_FALLBACK,)).rowcount
+            counts["sub_topics"] = conn.execute("DELETE FROM sub_topics WHERE sub_topic = ?;", (SUB_TOPIC_FALLBACK,)).rowcount
+            conn.execute("UPDATE entities SET sub_topic = NULL WHERE sub_topic = ?;", (SUB_TOPIC_FALLBACK,))
+        return counts
 
     def apply_taxonomy_backfill(self, kind: str, item: Dict[str, Any], sub_topic: str, entities: List[str]) -> int:
         """Écrit le sous-domaine et les entités d'un élément de rétro-classification."""
