@@ -114,6 +114,17 @@ class DriveCompiler:
             )
         full_content = f"{header}{profil_text}\n\n---\n\n{taxonomie_text}\n"
 
+        # v0.8.2 : style, lexique et axiomes tirés de vos propres messages (DRIVE_INCLUDE_STYLE_PROFILE),
+        # sans les catégories exclues ni les noms de vos interlocuteurs
+        try:
+            from src.consolidators.social_semantics import render_core_personal_sections
+
+            personal = render_core_personal_sections(self.db, self.excluded_topics)
+            if personal:
+                full_content += f"\n---\n\n# VOTRE VOIX : STYLE, LEXIQUE & AXIOMES\n\n{self._redact_journal(personal)}\n"
+        except Exception as exc:
+            logger.warning("Sections de style et d'axiomes non compilées : %s", exc)
+
         with open(target_file, "w", encoding="utf-8") as f:
             f.write(full_content)
 

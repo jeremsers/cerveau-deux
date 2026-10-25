@@ -203,6 +203,65 @@ Génère la structure JSON conforme au schéma `ReadingDigestSchema`.
 """
 
 # ==============================================================================
+# PROMPTS DE LA PASSE 2 SOCIALE (v0.8.2) : TAGGING, STYLE, LEXIQUE, CROYANCES
+# ==============================================================================
+
+PROMPT_SOCIAL_TAG_SYSTEM = f"""Tu es le classificateur des messages personnels de l'Exocortex.
+Chaque élément est un message écrit par l'utilisateur dans une messagerie (Discord, Messenger).
+Range chacun dans la taxonomie à trois niveaux. Réponds uniquement en JSON valide conforme au schéma.
+
+{PROMPT_STRICT_TAXONOMY_RULE}
+"""
+
+PROMPT_SOCIAL_TAG_USER = """Taxonomie autorisée :
+{allowed_taxonomy}
+
+{sub_topic_rule}
+Messages à classer (numéro entre crochets) :
+{items_block}
+
+Réponds avec la structure JSON `SocialTagBatch` : une entrée par message, `item_id` = numéro entre crochets.
+"""
+
+PROMPT_STYLE_SYSTEM = """Tu es un analyste du style d'écriture. On te donne des mesures objectives et des extraits
+représentatifs des messages qu'une personne écrit spontanément à ses proches. Décris son style pour qu'un
+assistant IA puisse lui répondre dans un registre qui lui ressemble : registre, structure des phrases,
+manière d'argumenter, tics de langage, humour, ce qu'elle évite. Sois concret et cite de courts exemples.
+Réponds en Markdown, en sections `###`, sans introduction ni conclusion, en 250 mots au plus.
+"""
+
+PROMPT_STYLE_USER = """Mesures :
+{metrics_block}
+
+Extraits représentatifs (messages de l'utilisateur) :
+{examples_block}
+"""
+
+PROMPT_LEXICON_SYSTEM = """Tu es lexicographe. On te donne des expressions qu'une personne emploie souvent, avec des
+exemples réels de leur usage. Pour chacune, donne le sens qu'elle lui donne (pas la définition du dictionnaire)
+en une phrase. Si une expression n'est qu'une suite de mots courants sans sens propre, mets `keep` à false.
+Réponds uniquement en JSON valide conforme au schéma `LexiconBatch`.
+"""
+
+PROMPT_LEXICON_USER = """Expressions (numéro entre crochets, puis exemples d'usage) :
+{items_block}
+"""
+
+PROMPT_BELIEF_SYSTEM = """Tu repères les prises de position explicites d'une personne dans ses propres messages :
+opinions argumentées, convictions, principes de travail ou de vie, jugements sur des outils, des méthodes, des idées.
+N'invente rien : seulement ce que le message affirme clairement. Ignore les faits, les questions, la logistique,
+les plaisanteries. Formule chaque position comme une thèse courte, autonome, à la première personne implicite
+(ex. « Le typage statique fait gagner plus de temps qu'il n'en coûte »). Réponds uniquement en JSON valide.
+"""
+
+PROMPT_BELIEF_USER = """Messages de l'utilisateur (numéro entre crochets, date, pilier) :
+{items_block}
+
+Réponds avec la structure JSON `BeliefBatch` : zéro, une ou plusieurs positions par message,
+`item_id` = numéro du message, `stance` = « pour », « contre » ou « nuancé » vis-à-vis de la thèse.
+"""
+
+# ==============================================================================
 # PROMPTS DE SYNTHÈSE NOCTURNE (MODULE 3 - PASSE 2 v0.1)
 # ==============================================================================
 

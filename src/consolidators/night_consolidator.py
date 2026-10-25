@@ -1145,6 +1145,14 @@ class NightConsolidator:
         except Exception as social_exc:
             logger.warning("Avertissement statistiques sociales : %s", social_exc)
 
+        # Passe 2 sociale (v0.8.2) : unités de pensée, tagging, croyances, style et lexique hebdomadaires
+        try:
+            from src.consolidators.social_semantics import run_social_semantic_pass
+
+            run_social_semantic_pass(self.db, use_llm=not self.cpu_only and llm_client.is_alive())
+        except Exception as sem_exc:
+            logger.warning("Avertissement passe sémantique sociale : %s", sem_exc)
+
         # Passe « Lectures » (v0.7.1) : pages lues digérées en fiches 04_Sources/Web, section `lectures` des journaux
         try:
             from src.consolidators.reading_digest import run_reading_pass

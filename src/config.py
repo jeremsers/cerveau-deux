@@ -468,6 +468,17 @@ class Settings(BaseModel):
     SOCIAL_EXCLUDED_CONVERSATIONS: List[str] = Field(
         default_factory=lambda: _env_list("SOCIAL_EXCLUDED_CONVERSATIONS", "")
     )
+    # Passe 2 (v0.8.2) : unités de pensée, tagging, style, lexique, croyances
+    SOCIAL_MIN_CHARS: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_MIN_CHARS", "200")))
+    SOCIAL_BURST_MERGE_MIN: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_BURST_MERGE_MIN", "3")))
+    SOCIAL_TAG_MAX_PER_NIGHT: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_TAG_MAX_PER_NIGHT", "200")))
+    SOCIAL_BELIEF_MAX_PER_NIGHT: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_BELIEF_MAX_PER_NIGHT", "60")))
+    SOCIAL_STYLE_REFRESH_DAYS: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_STYLE_REFRESH_DAYS", "7")))
+    SOCIAL_GOLD_EXAMPLES: int = Field(default_factory=lambda: int(os.getenv("SOCIAL_GOLD_EXAMPLES", "50")))
+    # Profil de style, lexique et axiomes injectés dans 00_CORE (catégories DRIVE_EXCLUDED_TOPICS toujours retirées)
+    DRIVE_INCLUDE_STYLE_PROFILE: bool = Field(
+        default_factory=lambda: os.getenv("DRIVE_INCLUDE_STYLE_PROFILE", "true").strip().lower() in ("1", "true", "yes", "oui")
+    )
 
     # --- Compilation Google Drive : catégories jamais exportées (v0.5.2, D6) ---
     DRIVE_EXCLUDED_TOPICS: List[str] = Field(
@@ -624,6 +635,18 @@ class Settings(BaseModel):
     @property
     def CONCEPTS_DIR(self) -> Path:
         return self.VAULT_ROOT / "02_Concepts"
+
+    @property
+    def STYLE_PROFILE_PATH(self) -> Path:
+        return self.META_DIR / "Profil_Style.md"
+
+    @property
+    def PERSONAL_LEXICON_PATH(self) -> Path:
+        return self.META_DIR / "Lexique_Personnel.md"
+
+    @property
+    def AXIOMS_PATH(self) -> Path:
+        return self.META_DIR / "Axiomes.md"
 
     @property
     def SOURCES_DIR(self) -> Path:

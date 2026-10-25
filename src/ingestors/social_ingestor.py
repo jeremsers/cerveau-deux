@@ -92,6 +92,10 @@ def ingest_social(
     from src.consolidators.social_stats import refresh_social_stats
 
     refresh_social_stats(db, full=stats["removed_conversations"] > 0)
+    # Unités de pensée (v0.8.2, CPU) ; leur classement attend la consolidation nocturne
+    from src.consolidators.social_semantics import refresh_units
+
+    stats["units_changed"] = refresh_units(db)
 
     logger.info(
         "Logs sociaux : %d message(s) Discord, %d Messenger lus (%d nouveaux, %d à vous), %d exclus, %d secret(s) écartés.",

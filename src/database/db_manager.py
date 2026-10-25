@@ -681,6 +681,47 @@ class DBManager:
             )
             conn.execute("PRAGMA user_version = 10;")
 
+        if version < 11:
+            # Passe 2 des logs sociaux (v0.8.2) : unités de pensée filtrées et croyances datées
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS social_units (
+                    unit_id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    conversation_name TEXT,
+                    start_ts DATETIME NOT NULL,
+                    end_ts DATETIME NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 1,
+                    content TEXT NOT NULL,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    semantic_topic TEXT,
+                    sub_topic TEXT,
+                    entities_json TEXT,
+                    tagged INTEGER NOT NULL DEFAULT 0,
+                    beliefs_scanned INTEGER NOT NULL DEFAULT 0
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_social_units_conv ON social_units(source, conversation_id);")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS beliefs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    statement TEXT NOT NULL,
+                    stance TEXT NOT NULL DEFAULT 'pour',
+                    semantic_topic TEXT,
+                    sub_topic TEXT,
+                    first_seen DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    revised_by INTEGER
+                );
+                """
+            )
+            conn.execute("PRAGMA user_version = 11;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -2114,6 +2155,127 @@ class DBManager:
             return [dict(r) for r in cur.fetchall()]
 
     # ==========================================================================
+    # PASSE 2 SOCIALE : UNITÉS DE PENSÉE & CROYANCES (v0.8.2)
+    # ==========================================================================
+
+    def upsert_social_units(self, units: List[Dict[str, Any]]) -> int:
+        """
+        Enregistre les unités de pensée ; une unité dont le contenu change (salve complétée par un
+        import ultérieur) perd ses tags pour être reclassée. Retourne le nombre d'unités nouvelles ou modifiées.
+        """
+        changed = 0
+        with self.get_connection() as conn:
+            for u in units:
+                row = conn.execute("SELECT content FROM social_units WHERE unit_id = ?;", (u["unit_id"],)).fetchone()
+                if row and row[0] == u["content"]:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO social_units (unit_id, source, conversation_id, conversation_name, start_ts, end_ts,
+                        message_count, content, char_count)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (u["unit_id"], u["source"], u["conversation_id"], u.get("conversation_name"), u["start_ts"], u["end_ts"],
+                     u["message_count"], u["content"], len(u["content"])),
+                )
+                changed += 1
+        return changed
+
+    def get_social_units(self, tagged: Optional[bool] = None, beliefs_scanned: Optional[bool] = None,
+                         limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        clauses, params = [], []
+        if tagged is not None:
+            clauses.append("tagged = ?")
+            params.append(1 if tagged else 0)
+        if beliefs_scanned is not None:
+            clauses.append("beliefs_scanned = ?")
+            params.append(1 if beliefs_scanned else 0)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        lim = f" LIMIT {int(limit)}" if limit else ""
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(f"SELECT * FROM social_units {where} ORDER BY start_ts{lim};", params).fetchall()]
+
+    def set_social_unit_tags(self, unit_id: str, macro: str, sub_topic: Optional[str], entities: List[str]) -> None:
+        with self.get_connection() as conn:
+            conn.execute(
+                "UPDATE social_units SET semantic_topic = ?, sub_topic = ?, entities_json = ?, tagged = 1 WHERE unit_id = ?;",
+                (macro, sub_topic, json.dumps(entities, ensure_ascii=False) if entities else None, unit_id),
+            )
+
+    def mark_social_units_beliefs_scanned(self, unit_ids: List[str]) -> None:
+        with self.get_connection() as conn:
+            conn.executemany("UPDATE social_units SET beliefs_scanned = 1 WHERE unit_id = ?;", [(u,) for u in unit_ids])
+
+    def delete_social_units_for_conversation(self, source: str, conversation_id: str) -> int:
+        with self.get_connection() as conn:
+            return conn.execute(
+                "DELETE FROM social_units WHERE source = ? AND conversation_id = ?;", (source, conversation_id)
+            ).rowcount
+
+    def get_sub_topics_by_conversation(self, limit_per_conversation: int = 3) -> Dict[str, List[str]]:
+        """Sous-domaines les plus fréquents de vos messages, par conversation (« source:identifiant »)."""
+        out: Dict[str, List[str]] = {}
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT source, conversation_id, sub_topic, COUNT(*) AS n FROM social_units
+                WHERE sub_topic IS NOT NULL GROUP BY source, conversation_id, sub_topic ORDER BY n DESC;
+                """
+            ).fetchall()
+        for r in rows:
+            key = f"{r['source']}:{r['conversation_id']}"
+            if len(out.setdefault(key, [])) < limit_per_conversation:
+                out[key].append(r["sub_topic"])
+        return out
+
+    def get_user_prompt_texts(self, limit: int = 20000) -> List[Dict[str, Any]]:
+        """Vos prompts aux IA (chat_messages), les plus récents d'abord, pour le lexique personnel."""
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT timestamp, user_prompt FROM chat_messages WHERE user_prompt IS NOT NULL AND user_prompt != '' "
+                "ORDER BY timestamp DESC LIMIT ?;",
+                (limit,),
+            ).fetchall()]
+
+    def get_beliefs(self, status: Optional[str] = "active") -> List[Dict[str, Any]]:
+        clause, params = ("WHERE status = ?", [status]) if status else ("", [])
+        with self.get_connection() as conn:
+            rows = [dict(r) for r in conn.execute(f"SELECT * FROM beliefs {clause} ORDER BY semantic_topic, first_seen;", params).fetchall()]
+        for r in rows:
+            r["evidence"] = json.loads(r.pop("evidence_json") or "[]")
+        return rows
+
+    def insert_belief(self, statement: str, stance: str, macro: Optional[str], sub_topic: Optional[str], seen_at: str,
+                      evidence: Dict[str, Any]) -> int:
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO beliefs (statement, stance, semantic_topic, sub_topic, first_seen, last_seen, evidence_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (statement, stance, macro, sub_topic, seen_at, seen_at, json.dumps([evidence], ensure_ascii=False)),
+            )
+            return int(cur.lastrowid)
+
+    def add_belief_evidence(self, belief_id: int, seen_at: str, evidence: Dict[str, Any], max_evidence: int = 20) -> None:
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT evidence_json FROM beliefs WHERE id = ?;", (belief_id,)).fetchone()
+            items = json.loads(row[0] or "[]") if row else []
+            if any(e.get("unit_id") == evidence.get("unit_id") for e in items):
+                return
+            items = (items + [evidence])[-max_evidence:]
+            conn.execute(
+                """
+                UPDATE beliefs SET evidence_json = ?, first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?) WHERE id = ?;
+                """,
+                (json.dumps(items, ensure_ascii=False), seen_at, seen_at, belief_id),
+            )
+
+    def revise_belief(self, old_id: int, new_id: int) -> None:
+        with self.get_connection() as conn:
+            conn.execute("UPDATE beliefs SET status = 'revised', revised_by = ? WHERE id = ?;", (new_id, old_id))
+
+    # ==========================================================================
     # STATISTIQUES SOCIALES (v0.8.1)
     # ==========================================================================
 
@@ -2245,11 +2407,12 @@ class DBManager:
             ).fetchall()]
 
     def delete_social_conversation(self, source: str, conversation_id: str) -> int:
-        """Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS) et ses statistiques."""
+        """Retire une conversation (ajoutée après coup à SOCIAL_EXCLUDED_CONVERSATIONS), ses statistiques et ses unités."""
         with self.get_connection() as conn:
             conn.execute(
                 "DELETE FROM social_conversation_stats WHERE source = ? AND conversation_id = ?;", (source, conversation_id)
             )
+            conn.execute("DELETE FROM social_units WHERE source = ? AND conversation_id = ?;", (source, conversation_id))
             return conn.execute(
                 "DELETE FROM social_raw_messages WHERE source = ? AND conversation_id = ?;", (source, conversation_id)
             ).rowcount

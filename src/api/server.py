@@ -435,6 +435,10 @@ def get_social_overview(days: Optional[int] = Query(90, ge=1, le=3650)) -> Dict[
     conversations = db.get_social_conversation_stats()
     if start:
         conversations = [c for c in conversations if (c.get("last_ts") or "") >= start]
+    # Sous-domaines de vos messages par interlocuteur (v0.8.2)
+    subs = db.get_sub_topics_by_conversation()
+    for c in conversations:
+        c["top_sub_topics"] = subs.get(f"{c['source']}:{c['conversation_id']}", [])
     return {
         "days": days,
         "heatmaps": build_weekly_heatmaps(hourly, db.get_production_by_hour(start)),

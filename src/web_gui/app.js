@@ -1204,9 +1204,10 @@ function renderSocialView(data) {
       <td class="py-1.5 px-3">${share}</td>
       <td class="py-1.5 px-3">${onlyMine ? "—" : `${esc(c.initiations_mine)} / ${esc(c.initiations_theirs)}`}</td>
       <td class="py-1.5 px-3">${onlyMine ? "—" : `${formatMinutes(c.avg_reply_min_mine)} / ${formatMinutes(c.avg_reply_min_theirs)}`}</td>
+      <td class="py-1.5 px-3 text-purple-300">${(c.top_sub_topics || []).map((s) => esc(s)).join(", ") || "—"}</td>
       <td class="py-1.5 px-3 font-mono">${esc((c.last_ts || "").slice(0, 10))}</td>
     </tr>`;
-  }).join("") || `<tr><td colspan="8" class="py-3 px-3 text-slate-500">Aucune conversation importée.</td></tr>`;
+  }).join("") || `<tr><td colspan="9" class="py-3 px-3 text-slate-500">Aucune conversation importée.</td></tr>`;
 }
 
 // =============================================================================
