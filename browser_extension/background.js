@@ -248,6 +248,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message.action === "PAGE_CONTENT") {
     sendExtendedCapture("/telemetry/page_content", sender.tab, message.payload || {});
     sendResponse({ status: "acknowledged" });
+  } else if (message.action === "VIDEO_WATCH") {
+    sendExtendedCapture("/telemetry/video_watch", sender.tab, message.payload || {});
+    sendResponse({ status: "acknowledged" });
+  } else if (message.action === "TRANSCRIPT") {
+    sendExtendedCapture("/telemetry/transcript", sender.tab, message.payload || {});
+    sendResponse({ status: "acknowledged" });
   }
   return false;
 });

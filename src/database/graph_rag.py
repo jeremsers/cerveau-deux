@@ -73,9 +73,12 @@ class HybridGraphRAG:
         db_manager: Optional[DBManager] = None,
         store: Optional[VectorStore] = None,
         concepts_dir: Optional[Path] = None,
+        sources_store: Optional[VectorStore] = None,
     ) -> None:
         self.db = db_manager or DBManager(read_only=True)
         self.vector_store = store or vector_store
+        # Table `sources` (lectures, vidéos ; v0.7.2), ouverte à la première recherche
+        self._sources_store = sources_store
         self.concepts_dir = concepts_dir or settings.CONCEPTS_DIR
         self._concept_index: Dict[str, Path] = {}
         self._concept_metadata: Dict[str, Dict[str, Any]] = {}
@@ -203,6 +206,7 @@ class HybridGraphRAG:
         top_k: int = 3,
         neighbor_k: int = 3,
         topic_filter: Optional[str] = None,
+        include_sources: bool = True,
     ) -> Dict[str, Any]:
         """
         Recherche GraphRAG hybride multi-sauts :
@@ -420,5 +424,66 @@ class HybridGraphRAG:
             "primary_nodes": primary_nodes,
             "linked_neighbors": linked_neighbors,
             "episodic_traces": episodic_traces,
+            "source_nodes": self.search_sources(query_clean, topic_filter=topic_filter) if include_sources else [],
         }
+
+    def search_sources(self, query: str, top_k: Optional[int] = None, topic_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Recherche dans les sources digérées (04_Sources : lectures web, vidéos YouTube ; v0.7.2).
+        La similarité est pondérée par GRAPHRAG_SOURCES_WEIGHT : à pertinence égale, vos fiches passent
+        devant ce que vous avez lu ou regardé.
+        """
+        top_k = top_k or settings.GRAPHRAG_SOURCES_K
+        has_sources = settings.SOURCES_DIR.exists() and any(settings.SOURCES_DIR.rglob("*.md"))
+        if not has_sources:
+            return []
+        try:
+            if self._sources_store is None:
+                from src.database.vector_store import get_sources_store
+
+                self._sources_store = get_sources_store()
+            if self._sources_store.count() == 0:
+                return []
+            raw = self._sources_store.search(query, top_k=top_k * 3 if topic_filter else top_k)
+        except Exception as exc:
+            logger.warning("Recherche dans les sources impossible : %s", exc)
+            return []
+        finally:
+            try:
+                llm_client.unload_model(settings.MODEL_EMBEDDING)
+            except Exception:
+                pass
+
+        nodes: List[Dict[str, Any]] = []
+        for r in raw:
+            if topic_filter and str(r.get("semantic_topic") or "").lower() != topic_filter.strip().lower():
+                continue
+            fpath = Path(r.get("file_path") or "")
+            extra: Dict[str, Any] = {}
+            body = r.get("content", "")
+            if fpath.exists():
+                try:
+                    note = parse_concept_file(fpath)
+                    extra = note.frontmatter.model_extra or {}
+                    body = note.body
+                except Exception:
+                    pass
+            dist = float(r.get("score", 1.0))
+            raw_pct = max(0, min(100, int((1.0 - (dist / 2.0)) * 100))) if dist <= 2.0 else 50
+            origin = "youtube" if fpath.parent.name == "YouTube" or extra.get("video_id") else "web"
+            nodes.append({
+                "slug": r.get("slug") or fpath.stem,
+                "title": r.get("title") or fpath.stem,
+                "semantic_topic": r.get("semantic_topic") or "General",
+                "source_kind": origin,
+                "url": extra.get("url", ""),
+                "file_path": str(fpath.resolve()) if fpath.exists() else "",
+                "raw_similarity_pct": raw_pct,
+                "similarity_pct": int(raw_pct * settings.GRAPHRAG_SOURCES_WEIGHT),
+                "excerpt": body[:600].strip(),
+                "hop": 0,
+            })
+            if len(nodes) >= top_k:
+                break
+        return sorted(nodes, key=lambda n: -n["similarity_pct"])
 

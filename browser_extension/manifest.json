@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Exocortex Cognitive Telemetry Connector",
-  "version": "0.7.1",
-  "description": "Capteur local de l'Exocortex : onglets actifs, échanges IA et, sur activation, engagement de lecture, surlignages et pages lues.",
+  "version": "0.7.2",
+  "description": "Capteur local de l'Exocortex : onglets actifs, échanges IA et, sur activation, engagement de lecture, surlignages, pages lues et vidéos YouTube regardées.",
   "permissions": [
     "tabs",
     "activeTab",
@@ -39,6 +39,12 @@
       "matches": ["http://*/*", "https://*/*"],
       "exclude_matches": ["http://127.0.0.1/*", "http://localhost/*"],
       "js": ["vendor/Readability.js", "capture_script.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["youtube_main_world.js"],
+      "world": "MAIN",
       "run_at": "document_idle"
     }
   ]

@@ -443,6 +443,19 @@ class Settings(BaseModel):
     WEB_CONTENT_MAX_CHARS: int = Field(default_factory=lambda: int(os.getenv("WEB_CONTENT_MAX_CHARS", "100000")))
     WEB_CONTENT_RETENTION_DAYS: int = Field(default_factory=lambda: int(os.getenv("WEB_CONTENT_RETENTION_DAYS", "14")))
     WEB_DIGEST_MAX_PER_NIGHT: int = Field(default_factory=lambda: int(os.getenv("WEB_DIGEST_MAX_PER_NIGHT", "20")))
+    # YouTube « Deep Watch » (v0.7.2)
+    YOUTUBE_DEEP_WATCH_PCT: float = Field(default_factory=lambda: float(os.getenv("YOUTUBE_DEEP_WATCH_PCT", "70")))
+    YOUTUBE_DEEP_WATCH_MIN_SEC: int = Field(default_factory=lambda: int(os.getenv("YOUTUBE_DEEP_WATCH_MIN_SEC", "600")))
+    YOUTUBE_TRANSCRIPT_MAX_CHARS: int = Field(default_factory=lambda: int(os.getenv("YOUTUBE_TRANSCRIPT_MAX_CHARS", "150000")))
+    YOUTUBE_DIGEST_MAX_PER_NIGHT: int = Field(default_factory=lambda: int(os.getenv("YOUTUBE_DIGEST_MAX_PER_NIGHT", "10")))
+    # Repli réseau optionnel (requête vers YouTube) : désactivé par défaut
+    YOUTUBE_TRANSCRIPT_API_FALLBACK: bool = Field(
+        default_factory=lambda: os.getenv("YOUTUBE_TRANSCRIPT_API_FALLBACK", "false").strip().lower() in ("1", "true", "yes", "oui")
+    )
+    YOUTUBE_TRANSCRIPT_LANGUAGES: List[str] = Field(default_factory=lambda: _env_list("YOUTUBE_TRANSCRIPT_LANGUAGES", "fr,en"))
+    # GraphRAG : poids des sources (lectures, vidéos) face à vos fiches
+    GRAPHRAG_SOURCES_WEIGHT: float = Field(default_factory=lambda: float(os.getenv("GRAPHRAG_SOURCES_WEIGHT", "0.8")))
+    GRAPHRAG_SOURCES_K: int = Field(default_factory=lambda: int(os.getenv("GRAPHRAG_SOURCES_K", "3")))
 
     # --- Compilation Google Drive : catégories jamais exportées (v0.5.2, D6) ---
     DRIVE_EXCLUDED_TOPICS: List[str] = Field(

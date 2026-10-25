@@ -51,6 +51,9 @@ def _is_extension_origin(origin: Optional[str]) -> bool:
 
 PAGE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 HIGHLIGHT_TRIGGERS = {"hold", "copy"}
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+TRANSCRIPT_SOURCES = {"timedtext", "dom_captions"}
+YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com")
 
 
 def _http_url(value: Any) -> Optional[str]:
@@ -77,6 +80,10 @@ def extension_config() -> Dict[str, Any]:
         "page_content_min_active_sec": settings.WEB_CONTENT_MIN_ACTIVE_SEC,
         "page_content_min_chars": settings.WEB_CONTENT_MIN_CHARS,
         "page_content_max_chars": settings.WEB_CONTENT_MAX_CHARS,
+        "youtube_deep_watch_pct": settings.YOUTUBE_DEEP_WATCH_PCT,
+        "youtube_deep_watch_min_sec": settings.YOUTUBE_DEEP_WATCH_MIN_SEC,
+        "youtube_transcript_max_chars": settings.YOUTUBE_TRANSCRIPT_MAX_CHARS,
+        "youtube_transcript_languages": list(settings.YOUTUBE_TRANSCRIPT_LANGUAGES),
     }
 
 
@@ -170,6 +177,8 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
             "/telemetry/engagement": self._handle_engagement,
             "/telemetry/highlight": self._handle_highlight,
             "/telemetry/page_content": self._handle_page_content,
+            "/telemetry/video_watch": self._handle_video_watch,
+            "/telemetry/transcript": self._handle_transcript,
         }
         handler = routes.get(self.path)
         if handler:
@@ -253,6 +262,65 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
             excerpt=str(data.get("excerpt") or "")[:500],
         )
         self._send_json_response(HTTPStatus.OK, {"status": "ok", "page_status": status})
+
+    @staticmethod
+    def _youtube_url(value: Any) -> Optional[str]:
+        url = _http_url(value)
+        return url if url and (urlparse(url).hostname or "") in YOUTUBE_HOSTS else None
+
+    def _handle_video_watch(self, data: Dict[str, Any]) -> None:
+        """
+        Gère POST /telemetry/video_watch (v0.7.2) : visionnage réel d'une vidéo YouTube pendant une visite.
+        Payload : {"watch_session_id", "video_id", "url", "title", "channel", "duration_sec", "watched_sec",
+                   "watched_pct", "max_continuous_sec", "playback_rate", "pauses", "seeks"}
+        """
+        session_id = str(data.get("watch_session_id") or "")
+        video_id = str(data.get("video_id") or "")
+        url = self._youtube_url(data.get("url"))
+        numbers = {
+            "duration_sec": _bounded_number(data.get("duration_sec"), 0, 86400),
+            "watched_sec": _bounded_number(data.get("watched_sec"), 0, 86400),
+            "watched_pct": _bounded_number(data.get("watched_pct"), 0, 100),
+            "max_continuous_sec": _bounded_number(data.get("max_continuous_sec"), 0, 86400),
+            "playback_rate": _bounded_number(data.get("playback_rate", 1), 0.0625, 16),
+            "pauses": _bounded_number(data.get("pauses", 0), 0, 100000),
+            "seeks": _bounded_number(data.get("seeks", 0), 0, 100000),
+        }
+        if not PAGE_SESSION_ID_RE.match(session_id) or not YOUTUBE_VIDEO_ID_RE.match(video_id) or not url or None in numbers.values():
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Visionnage invalide")
+            return
+        title = str(data.get("title") or "").strip()[:300]
+        channel = str(data.get("channel") or "").strip()[:200]
+        if is_payload_blacklisted(title, channel, urls=(url,)):
+            self._reject_silently("youtube")
+            return
+        numbers["pauses"], numbers["seeks"] = int(numbers["pauses"]), int(numbers["seeks"])
+        self.server.db.upsert_video_watch(
+            {"watch_session_id": session_id, "video_id": video_id, "url": url, "title": title, "channel": channel, **numbers}
+        )
+        self._send_json_response(HTTPStatus.OK, {"status": "ok"})
+
+    def _handle_transcript(self, data: Dict[str, Any]) -> None:
+        """
+        Gère POST /telemetry/transcript (v0.7.2) : transcription lue depuis la piste de sous-titres
+        du lecteur (ou les sous-titres affichés), envoyée une fois la vidéo vraiment regardée.
+        Payload : {"video_id", "url", "title", "channel", "language", "source": "timedtext"|"dom_captions", "text"}
+        """
+        video_id = str(data.get("video_id") or "")
+        url = self._youtube_url(data.get("url"))
+        source = str(data.get("source") or "")
+        text = re.sub(r"\s+", " ", str(data.get("text") or "")).strip()[: settings.YOUTUBE_TRANSCRIPT_MAX_CHARS]
+        if not YOUTUBE_VIDEO_ID_RE.match(video_id) or not url or source not in TRANSCRIPT_SOURCES or len(text) < 200:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Transcription invalide")
+            return
+        title = str(data.get("title") or "").strip()[:300]
+        channel = str(data.get("channel") or "").strip()[:200]
+        if is_payload_blacklisted(title, channel, urls=(url,)) or contains_secret_disclosure(text):
+            self._reject_silently("youtube")
+            return
+        language = re.sub(r"[^A-Za-z-]", "", str(data.get("language") or ""))[:12]
+        status = self.server.db.upsert_youtube_transcript(video_id, url, title, channel, text, language, source)
+        self._send_json_response(HTTPStatus.OK, {"status": "ok", "video_status": status})
 
     def _handle_tab_telemetry(self, data: Dict[str, Any]) -> None:
         """

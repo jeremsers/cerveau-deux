@@ -1,5 +1,5 @@
 /**
- * Exocortex Cognitive Telemetry - Capture étendue (v0.7.0, lecteur DOM v0.7.1).
+ * Exocortex Cognitive Telemetry - Capture étendue (v0.7.0, lecteur DOM v0.7.1, YouTube v0.7.2).
  * Injecté sur toutes les pages http(s), mais INERTE tant que l'utilisateur n'a pas activé la
  * capture étendue dans la fenêtre de l'extension : le script demande d'abord l'état au service
  * worker et s'arrête là si la capture est désactivée, en pause, la fenêtre privée, ou la page sur
@@ -9,6 +9,9 @@
  * vitesse de défilement), surlignages (sélection tenue plus de 2 s, ou copiée) et, après une
  * minute de lecture active, contenu principal de la page extrait localement par Readability.js
  * (Mozilla, Apache 2.0, embarqué dans l'extension : aucune requête externe).
+ * Sur YouTube : intervalles de la vidéo réellement vus, vitesse, pauses et, une fois la vidéo
+ * vraiment regardée (70 % ou 10 min continues), transcription lue depuis la piste de sous-titres
+ * que le lecteur a chargée (requête vers youtube.com, comme le lecteur), sinon les sous-titres affichés.
  */
 
 (function () {
@@ -209,5 +212,206 @@
       const text = sel ? sel.toString().trim() : "";
       if (text.length >= 3 && !selectionInEditable(sel)) sendHighlight(text, "copy", sel);
     });
+    // ------------------------------------------------------------------
+    // YouTube « Deep Watch » (v0.7.2) : intervalles réellement vus et transcription
+    // ------------------------------------------------------------------
+    if (/(^|\.)youtube\.com$/.test(location.hostname)) startYouTubeWatch(config);
+  }
+
+  function youTubeVideoId() {
+    const fromQuery = new URLSearchParams(location.search).get("v");
+    if (fromQuery && /^[A-Za-z0-9_-]{11}$/.test(fromQuery)) return fromQuery;
+    const shorts = location.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/);
+    return shorts ? shorts[1] : null;
+  }
+
+  function mergeIntervals(intervals) {
+    const sorted = intervals.slice().sort((a, b) => a[0] - b[0]);
+    const out = [];
+    for (const [s, e] of sorted) {
+      if (out.length && s <= out[out.length - 1][1] + 0.5) out[out.length - 1][1] = Math.max(out[out.length - 1][1], e);
+      else out.push([s, e]);
+    }
+    return out;
+  }
+
+  function startYouTubeWatch(config) {
+    const deepPct = config.youtube_deep_watch_pct || 70;
+    const deepSec = config.youtube_deep_watch_min_sec || 600;
+    const maxChars = config.youtube_transcript_max_chars || 150000;
+    const languages = config.youtube_transcript_languages || ["fr", "en"];
+    const flushMs = (config.engagement_flush_sec || 60) * 1000;
+    let watch = null;
+
+    function newWatch(videoId) {
+      return {
+        id: newPageSessionId(),
+        videoId,
+        url: location.href,
+        intervals: [],
+        lastTime: null,
+        wasPlaying: false,
+        pauses: 0,
+        seeks: 0,
+        runSec: 0,
+        maxRunSec: 0,
+        rate: 1,
+        duration: 0,
+        captions: [],
+        lastCaption: "",
+        transcriptSent: false,
+        lastFlushedWatched: -1,
+      };
+    }
+
+    function watchedSec() {
+      return mergeIntervals(watch.intervals).reduce((acc, [s, e]) => acc + (e - s), 0);
+    }
+
+    function videoMeta() {
+      const title = (document.querySelector("h1.ytd-watch-metadata, h1.title") || {}).innerText || document.title.replace(/ - YouTube$/, "");
+      const channel = (document.querySelector("ytd-channel-name a, #owner #channel-name a") || {}).innerText || "";
+      return { title: (title || "").trim().slice(0, 300), channel: channel.trim().slice(0, 200) };
+    }
+
+    function flushWatch() {
+      if (!watch || watch.duration <= 0) return;
+      const watched = watchedSec();
+      if (watched < 5 || Math.round(watched) === watch.lastFlushedWatched) return;
+      watch.lastFlushedWatched = Math.round(watched);
+      const meta = videoMeta();
+      chrome.runtime.sendMessage({
+        action: "VIDEO_WATCH",
+        payload: {
+          watch_session_id: watch.id,
+          video_id: watch.videoId,
+          url: watch.url,
+          title: meta.title,
+          channel: meta.channel,
+          duration_sec: Math.round(watch.duration),
+          watched_sec: Math.round(watched),
+          watched_pct: Math.min(100, Math.round((watched / watch.duration) * 1000) / 10),
+          max_continuous_sec: Math.round(watch.maxRunSec),
+          playback_rate: watch.rate,
+          pauses: watch.pauses,
+          seeks: watch.seeks,
+        },
+      });
+    }
+
+    function requestCaptionTracks() {
+      return new Promise((resolve) => {
+        const nonce = newPageSessionId();
+        const onMessage = (event) => {
+          if (event.source !== window || !event.data || event.data.type !== "EXO_CAPTIONS" || event.data.nonce !== nonce) return;
+          window.removeEventListener("message", onMessage);
+          resolve(event.data);
+        };
+        window.addEventListener("message", onMessage);
+        window.postMessage({ type: "EXO_GET_CAPTIONS", nonce }, location.origin);
+        setTimeout(() => {
+          window.removeEventListener("message", onMessage);
+          resolve(null);
+        }, 3000);
+      });
+    }
+
+    async function fetchTimedText(videoId) {
+      const answer = await requestCaptionTracks();
+      if (!answer || answer.videoId !== videoId || !Array.isArray(answer.tracks)) return null;
+      // Seules les pistes timedtext de youtube.com sont acceptées (la page pourrait forger la réponse)
+      const tracks = answer.tracks.filter((t) => typeof t.baseUrl === "string" && t.baseUrl.startsWith("https://www.youtube.com/api/timedtext"));
+      const rank = (t) => {
+        const lang = languages.findIndex((l) => (t.languageCode || "").toLowerCase().startsWith(l));
+        return (lang === -1 ? 99 : lang) * 2 + (t.kind === "asr" ? 1 : 0);
+      };
+      tracks.sort((a, b) => rank(a) - rank(b));
+      for (const track of tracks.slice(0, 2)) {
+        try {
+          const res = await fetch(`${track.baseUrl}&fmt=json3`, { credentials: "include" });
+          if (!res.ok) continue;
+          const data = await res.json();
+          const text = (data.events || [])
+            .map((ev) => (ev.segs || []).map((s) => s.utf8 || "").join(""))
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (text.length >= 200) return { text, language: track.languageCode || "", source: "timedtext" };
+        } catch (e) {}
+      }
+      return null;
+    }
+
+    async function sendTranscript() {
+      watch.transcriptSent = true;
+      flushWatch();
+      let transcript = await fetchTimedText(watch.videoId);
+      if (!transcript && watch.captions.join(" ").length >= 200) {
+        transcript = { text: watch.captions.join(" "), language: "", source: "dom_captions" };
+      }
+      if (!transcript) return;
+      const meta = videoMeta();
+      chrome.runtime.sendMessage({
+        action: "TRANSCRIPT",
+        payload: {
+          video_id: watch.videoId,
+          url: watch.url,
+          title: meta.title,
+          channel: meta.channel,
+          language: transcript.language,
+          source: transcript.source,
+          text: transcript.text.slice(0, maxChars),
+        },
+      });
+    }
+
+    setInterval(() => {
+      const videoId = youTubeVideoId();
+      if (!watch || watch.videoId !== videoId) {
+        flushWatch();
+        watch = videoId ? newWatch(videoId) : null;
+      }
+      if (!watch) return;
+      const video = document.querySelector("video.html5-main-video") || document.querySelector("video");
+      if (!video) return;
+      if (isFinite(video.duration) && video.duration > 0) watch.duration = video.duration;
+      watch.rate = video.playbackRate || 1;
+      const playing = !video.paused && !video.ended;
+      const t = video.currentTime;
+      if (playing) {
+        const expected = 1.0 * watch.rate;
+        if (watch.lastTime !== null && t > watch.lastTime && t - watch.lastTime <= expected + 1.5) {
+          watch.intervals.push([watch.lastTime, t]);
+          if (watch.intervals.length > 400) watch.intervals = mergeIntervals(watch.intervals);
+          watch.runSec += 1;
+          watch.maxRunSec = Math.max(watch.maxRunSec, watch.runSec);
+        } else if (watch.lastTime !== null) {
+          watch.seeks += 1;
+          watch.runSec = 0;
+        }
+        // Sous-titres affichés : repli si la piste timedtext n'est pas lisible
+        const caption = Array.from(document.querySelectorAll(".ytp-caption-segment")).map((n) => n.textContent).join(" ").trim();
+        if (caption && caption !== watch.lastCaption && watch.captions.length < 5000) {
+          watch.captions.push(caption);
+          watch.lastCaption = caption;
+        }
+      } else if (watch.wasPlaying) {
+        watch.pauses += 1;
+        watch.runSec = 0;
+      }
+      watch.wasPlaying = playing;
+      watch.lastTime = t;
+
+      if (!watch.transcriptSent && watch.duration > 0) {
+        const pct = (watchedSec() / watch.duration) * 100;
+        if (pct >= deepPct || watch.maxRunSec >= deepSec) sendTranscript();
+      }
+    }, 1000);
+
+    setInterval(flushWatch, flushMs);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushWatch();
+    });
+    window.addEventListener("pagehide", flushWatch);
   }
 })();

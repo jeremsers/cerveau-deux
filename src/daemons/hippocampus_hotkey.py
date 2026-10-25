@@ -275,6 +275,14 @@ class HippocampusInjector:
         graph_section = ""
         if formatted_neighbors:
             graph_section = f"\n\n### Connexions de Graphe (1-Hop Wikilinks) :\n" + "\n".join(formatted_neighbors)
+        # Sources lues ou regardées (v0.7.2), distinguées de vos propres fiches
+        source_lines = [
+            f"- {'Vidéo' if s.get('source_kind') == 'youtube' else 'Lecture'} : **{s.get('title')}** "
+            f"(~{s.get('similarity_pct', 0)}%) : {clean_markdown_excerpt(s.get('excerpt', ''))[:200]}"
+            for s in rag_result.get("source_nodes", [])
+        ]
+        if source_lines:
+            graph_section += "\n\n### Sources lues ou regardées (pondérées) :\n" + "\n".join(source_lines)
 
         enriched_context = (
             f"\n\n<contexte_hippocampe_local>\n"

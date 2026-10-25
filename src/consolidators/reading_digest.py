@@ -197,8 +197,13 @@ def digest_pending_pages(db: DBManager, use_llm: bool = True, max_pages: Optiona
     return stats
 
 
-def render_readings_section(pages: List[Dict[str, Any]], highlights: List[Dict[str, Any]], slug_by_url: Dict[str, str]) -> str:
-    """Section `lectures` d'un journal : pages lues ce jour-là et passages surlignés."""
+def render_readings_section(
+    pages: List[Dict[str, Any]],
+    highlights: List[Dict[str, Any]],
+    slug_by_url: Dict[str, str],
+    videos: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Section `lectures` d'un journal : pages lues, vidéos regardées (v0.7.2) et passages surlignés."""
     lines = ["## 📚 Lectures & surlignages", ""]
     for p in pages:
         minutes = round((p.get("active_sec") or 0) / 60)
@@ -210,6 +215,15 @@ def render_readings_section(pages: List[Dict[str, Any]], highlights: List[Dict[s
             state = {"pending": "en attente de digestion", "skipped": "sans contenu de fond", "failed": "digestion en échec",
                      "expired": "texte expiré"}.get(p.get("status"), p.get("status") or "")
             lines.append(f"- [{label}](<{p['url']}>) — {meta} ({state})")
+    if videos:
+        lines += ["", "### Vidéos regardées", ""]
+        for v in videos:
+            meta = f"{v.get('channel') or 'YouTube'} · {round((v.get('watched_sec') or 0) / 60)} min · {round(v.get('watched_pct') or 0)} %"
+            label = _link_label(v.get("title") or v["video_id"])
+            if v.get("note_slug"):
+                lines.append(f"- [[{v['note_slug']}|{label}]] — {meta} — {v.get('summary') or ''}".rstrip(" —"))
+            else:
+                lines.append(f"- [{label}](<https://www.youtube.com/watch?v={v['video_id']}>) — {meta}")
     if highlights:
         lines += ["", "### Passages surlignés", ""]
         for h in highlights:
@@ -227,7 +241,8 @@ def write_readings_sections(db: DBManager, dates: Iterable[str]) -> int:
     for day in sorted(set(dates)):
         pages = db.get_web_pages_for_date(day)
         highlights = db.get_web_highlights(day)
-        if not pages and not highlights:
+        videos = db.get_videos_watched_on(day)
+        if not pages and not highlights and not videos:
             continue
         slug_by_url = {p["url"]: p["note_slug"] for p in pages if p.get("note_slug")}
         for h in highlights:
@@ -235,16 +250,29 @@ def write_readings_sections(db: DBManager, dates: Iterable[str]) -> int:
                 known = db.get_web_page_by_url(h["url"])
                 if known and known.get("note_slug"):
                     slug_by_url[h["url"]] = known["note_slug"]
-        write_journal_section(day, SECTION_READINGS, render_readings_section(pages, highlights, slug_by_url), source="browser_extension")
+        write_journal_section(day, SECTION_READINGS, render_readings_section(pages, highlights, slug_by_url, videos), source="browser_extension")
         written += 1
     return written
 
 
 def run_reading_pass(db: DBManager, use_llm: bool = True, now: Optional[datetime] = None) -> Dict[str, int]:
     """Passe nocturne complète : digestion, sections de journal sur la période de rétention, purge du texte brut."""
+    from src.consolidators.video_digest import digest_watched_videos
+
     now = now or datetime.now()
     stats = digest_pending_pages(db, use_llm=use_llm)
+    db.link_video_sessions_to_footprints()
+    videos = digest_watched_videos(db, use_llm=use_llm)
+    stats["videos_digested"] = videos["digested"]
+    if videos["digested"]:
+        try:
+            from src.database.vector_store import get_sources_store
+
+            get_sources_store().sync_all_concepts(settings.SOURCES_DIR, recursive=True)
+        except Exception as exc:
+            logger.warning("Indexation LanceDB des vidéos reportée : %s", exc)
     cutoff = (now - timedelta(days=settings.WEB_CONTENT_RETENTION_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
-    stats["journals"] = write_readings_sections(db, db.get_web_activity_dates(since=cutoff[:10]))
-    stats["purged"] = db.purge_web_page_texts(older_than=cutoff)
+    dates = set(db.get_web_activity_dates(since=cutoff[:10])) | set(db.get_video_watch_dates(since=cutoff[:10]))
+    stats["journals"] = write_readings_sections(db, dates)
+    stats["purged"] = db.purge_web_page_texts(older_than=cutoff) + db.purge_youtube_transcripts(older_than=cutoff)
     return stats

@@ -569,6 +569,55 @@ class DBManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_web_pages_status ON web_pages(status, first_seen);")
             conn.execute("PRAGMA user_version = 7;")
 
+        if version < 8:
+            # YouTube « Deep Watch » (v0.7.2) : visionnages réels et transcriptions des vidéos regardées
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS video_watch_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    watch_session_id TEXT NOT NULL UNIQUE,
+                    video_id TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    title TEXT,
+                    channel TEXT,
+                    started_at DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    duration_sec REAL NOT NULL DEFAULT 0,
+                    watched_sec REAL NOT NULL DEFAULT 0,
+                    watched_pct REAL NOT NULL DEFAULT 0,
+                    max_continuous_sec REAL NOT NULL DEFAULT 0,
+                    playback_rate REAL NOT NULL DEFAULT 1,
+                    pauses INTEGER NOT NULL DEFAULT 0,
+                    seeks INTEGER NOT NULL DEFAULT 0,
+                    footprint_id INTEGER
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_video_watch_video ON video_watch_sessions(video_id, started_at);")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS youtube_videos (
+                    video_id TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    title TEXT,
+                    channel TEXT,
+                    transcript TEXT,
+                    transcript_language TEXT,
+                    transcript_source TEXT,
+                    transcript_received_at DATETIME,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    semantic_topic TEXT,
+                    sub_topic TEXT,
+                    entities_json TEXT,
+                    summary TEXT,
+                    note_slug TEXT,
+                    digested_at DATETIME,
+                    text_purged_at DATETIME
+                );
+                """
+            )
+            conn.execute("PRAGMA user_version = 8;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -2000,6 +2049,177 @@ class DBManager:
                 """
             )
             return [dict(r) for r in cur.fetchall()]
+
+    # ==========================================================================
+    # YOUTUBE « DEEP WATCH » (v0.7.2)
+    # ==========================================================================
+
+    def upsert_video_watch(self, session: Dict[str, Any], seen_at: Optional[datetime] = None) -> None:
+        """Visionnage cumulé d'une vidéo pendant une visite (maxima conservés, comme l'engagement web)."""
+        ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO video_watch_sessions (watch_session_id, video_id, url, title, channel, started_at, last_seen,
+                    duration_sec, watched_sec, watched_pct, max_continuous_sec, playback_rate, pauses, seeks)
+                VALUES (:watch_session_id, :video_id, :url, :title, :channel, :ts, :ts, :duration_sec, :watched_sec,
+                    :watched_pct, :max_continuous_sec, :playback_rate, :pauses, :seeks)
+                ON CONFLICT(watch_session_id) DO UPDATE SET
+                    last_seen = excluded.last_seen,
+                    title = COALESCE(NULLIF(excluded.title, ''), title),
+                    channel = COALESCE(NULLIF(excluded.channel, ''), channel),
+                    duration_sec = MAX(duration_sec, excluded.duration_sec),
+                    watched_sec = MAX(watched_sec, excluded.watched_sec),
+                    watched_pct = MAX(watched_pct, excluded.watched_pct),
+                    max_continuous_sec = MAX(max_continuous_sec, excluded.max_continuous_sec),
+                    playback_rate = excluded.playback_rate,
+                    pauses = MAX(pauses, excluded.pauses),
+                    seeks = MAX(seeks, excluded.seeks);
+                """,
+                {**session, "ts": ts},
+            )
+
+    def get_video_watch_stats(self, video_id: str) -> Dict[str, Any]:
+        """Visionnage agrégé d'une vidéo, toutes visites confondues."""
+        with self.get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS sessions, COALESCE(SUM(watched_sec), 0) AS watched_sec,
+                       COALESCE(MAX(watched_pct), 0) AS watched_pct, COALESCE(MAX(max_continuous_sec), 0) AS max_continuous_sec,
+                       MAX(duration_sec) AS duration_sec, MIN(started_at) AS first_watched, MAX(channel) AS channel
+                FROM video_watch_sessions WHERE video_id = ?;
+                """,
+                (video_id,),
+            ).fetchone()
+        return dict(row)
+
+    def is_deep_watch(self, video_id: str) -> bool:
+        """Vidéo vraiment regardée : au moins YOUTUBE_DEEP_WATCH_PCT % ou YOUTUBE_DEEP_WATCH_MIN_SEC continues."""
+        stats = self.get_video_watch_stats(video_id)
+        return (stats["watched_pct"] or 0) >= settings.YOUTUBE_DEEP_WATCH_PCT or (
+            stats["max_continuous_sec"] or 0
+        ) >= settings.YOUTUBE_DEEP_WATCH_MIN_SEC
+
+    def upsert_youtube_transcript(
+        self, video_id: str, url: str, title: str, channel: str, transcript: str, language: str, source: str,
+        received_at: Optional[datetime] = None,
+    ) -> str:
+        """Enregistre la transcription d'une vidéo ; une vidéo déjà digérée n'est pas redigérée. Retourne le statut."""
+        ts = (received_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT status, transcript FROM youtube_videos WHERE video_id = ?;", (video_id,)).fetchone()
+            # « not_deep » : transcription arrivée avant que le visionnage ne soit qualifié, réévaluée
+            if row and row["status"] not in ("pending", "expired", "not_deep"):
+                return row["status"]
+            if row and row["transcript"] and len(row["transcript"]) >= len(transcript):
+                return row["status"]
+            conn.execute(
+                """
+                INSERT INTO youtube_videos (video_id, url, title, channel, transcript, transcript_language, transcript_source,
+                    transcript_received_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                ON CONFLICT(video_id) DO UPDATE SET transcript = excluded.transcript, transcript_language = excluded.transcript_language,
+                    transcript_source = excluded.transcript_source, transcript_received_at = excluded.transcript_received_at,
+                    title = COALESCE(NULLIF(excluded.title, ''), title), channel = COALESCE(NULLIF(excluded.channel, ''), channel),
+                    status = 'pending', text_purged_at = NULL;
+                """,
+                (video_id, url, title, channel, transcript, language, source, ts),
+            )
+        return "pending"
+
+    def get_deep_watched_without_transcript(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Vidéos regardées en profondeur pour lesquelles aucune transcription n'a été reçue (repli optionnel)."""
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.video_id, MAX(s.url) AS url, MAX(s.title) AS title, MAX(s.channel) AS channel
+                FROM video_watch_sessions s LEFT JOIN youtube_videos v ON v.video_id = s.video_id
+                WHERE v.video_id IS NULL
+                GROUP BY s.video_id
+                HAVING MAX(s.watched_pct) >= ? OR MAX(s.max_continuous_sec) >= ?
+                ORDER BY MIN(s.started_at) LIMIT ?;
+                """,
+                (settings.YOUTUBE_DEEP_WATCH_PCT, settings.YOUTUBE_DEEP_WATCH_MIN_SEC, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_pending_youtube_videos(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            videos = [dict(r) for r in conn.execute(
+                """
+                SELECT * FROM youtube_videos WHERE status = 'pending' AND transcript IS NOT NULL
+                ORDER BY transcript_received_at LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()]
+        for v in videos:
+            v.update({f"watch_{k}": val for k, val in self.get_video_watch_stats(v["video_id"]).items()})
+        return videos
+
+    def mark_youtube_video(self, video_id: str, status: str, semantic_topic: Optional[str] = None, sub_topic: Optional[str] = None,
+                           entities: Optional[List[str]] = None, summary: Optional[str] = None, note_slug: Optional[str] = None) -> None:
+        with self.get_connection() as conn:
+            conn.execute(
+                """
+                UPDATE youtube_videos SET status = ?, semantic_topic = ?, sub_topic = ?, entities_json = ?, summary = ?,
+                    note_slug = ?, digested_at = ? WHERE video_id = ?;
+                """,
+                (status, semantic_topic, sub_topic, json.dumps(entities, ensure_ascii=False) if entities else None, summary,
+                 note_slug, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), video_id),
+            )
+
+    def get_videos_watched_on(self, day: str) -> List[Dict[str, Any]]:
+        """Vidéos dont un visionnage a commencé ce jour-là, avec leur fiche éventuelle."""
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.video_id, MAX(s.url) AS url, MAX(s.title) AS title, MAX(s.channel) AS channel,
+                       SUM(s.watched_sec) AS watched_sec, MAX(s.watched_pct) AS watched_pct,
+                       MAX(v.status) AS status, MAX(v.note_slug) AS note_slug, MAX(v.summary) AS summary
+                FROM video_watch_sessions s LEFT JOIN youtube_videos v ON v.video_id = s.video_id
+                WHERE DATE(s.started_at) = ? GROUP BY s.video_id ORDER BY MIN(s.started_at);
+                """,
+                (day,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_video_watch_dates(self, since: str) -> List[str]:
+        with self.get_connection() as conn:
+            rows = conn.execute("SELECT DISTINCT DATE(started_at) FROM video_watch_sessions WHERE started_at >= ?;", (since,)).fetchall()
+        return sorted(r[0] for r in rows if r[0])
+
+    def link_video_sessions_to_footprints(self, window_hours: int = 12) -> int:
+        """Relie chaque visionnage à l'empreinte YouTube (Takeout) de même titre à moins de `window_hours` heures."""
+        linked = 0
+        with self.get_connection() as conn:
+            for s in conn.execute(
+                "SELECT id, title, started_at FROM video_watch_sessions WHERE footprint_id IS NULL AND title IS NOT NULL AND title != '';"
+            ).fetchall():
+                start = datetime.strptime(str(s["started_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                low = (start - timedelta(hours=window_hours)).strftime("%Y-%m-%d %H:%M:%S")
+                high = (start + timedelta(hours=window_hours)).strftime("%Y-%m-%d %H:%M:%S")
+                row = conn.execute(
+                    """
+                    SELECT id FROM historical_footprints WHERE source = 'youtube' AND LOWER(title_or_query) = LOWER(?)
+                      AND timestamp BETWEEN ? AND ? ORDER BY ABS(JULIANDAY(timestamp) - JULIANDAY(?)) LIMIT 1;
+                    """,
+                    (s["title"], low, high, s["started_at"]),
+                ).fetchone()
+                if row:
+                    conn.execute("UPDATE video_watch_sessions SET footprint_id = ? WHERE id = ?;", (row[0], s["id"]))
+                    linked += 1
+        return linked
+
+    def purge_youtube_transcripts(self, older_than: str) -> int:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            conn.execute(
+                "UPDATE youtube_videos SET status = 'expired' WHERE status = 'pending' AND transcript_received_at < ?;", (older_than,)
+            )
+            return conn.execute(
+                "UPDATE youtube_videos SET transcript = NULL, text_purged_at = ? WHERE transcript IS NOT NULL AND transcript_received_at < ?;",
+                (now, older_than),
+            ).rowcount
 
     # ==========================================================================
     # LECTEUR DOM : PAGES LUES (v0.7.1)

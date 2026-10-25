@@ -658,8 +658,9 @@ async function runGraphRAGSearch() {
 
     const hop0 = data.primary_nodes || [];
     const hop1 = data.linked_neighbors || [];
+    const sources = data.source_nodes || [];
 
-    statsSpan.innerText = `${hop0.length} nœuds Hop 0 (k-NN) | ${hop1.length} voisins Hop 1 (Wikilinks)`;
+    statsSpan.innerText = `${hop0.length} nœuds Hop 0 (k-NN) | ${hop1.length} voisins Hop 1 (Wikilinks) | ${sources.length} source(s) lue(s) ou vue(s)`;
 
     // Rendu Cartes Hop 0
     if (hop0.length === 0) {
@@ -680,6 +681,23 @@ async function runGraphRAGSearch() {
         hop0Container.appendChild(card);
       });
     }
+
+    // Sources lues ou regardées (v0.7.2) : après vos fiches, similarité pondérée
+    sources.forEach((n) => {
+      const card = document.createElement("div");
+      card.className = "cyber-card p-3 space-y-1.5 cursor-pointer hover:border-amber-400 transition";
+      card.dataset.action = "open-source";
+      card.dataset.slug = n.slug;
+      card.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-100 text-xs">${n.source_kind === "youtube" ? "▶️" : "📚"} ${esc(n.title)}</span>
+            <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">${esc(n.similarity_pct)}% sim · source</span>
+          </div>
+          <div class="text-[10px] font-mono text-purple-300">#${esc(n.semantic_topic)}</div>
+          <p class="text-[11px] text-slate-400 line-clamp-3 leading-relaxed">${esc(n.excerpt)}</p>
+        `;
+      hop0Container.appendChild(card);
+    });
 
     // Rendu Cartes Hop 1
     if (hop1.length === 0) {
@@ -708,14 +726,24 @@ async function runGraphRAGSearch() {
       bubble.className = `px-3 py-1.5 rounded-full text-xs font-mono flex items-center gap-1.5 cursor-pointer border ${
         isHop0 ? "bg-cyber-cyan/10 border-cyber-cyan/50 text-cyber-cyan hover:bg-cyber-cyan/20" : "bg-purple-900/30 border-purple-500/50 text-purple-300 hover:bg-purple-900/50"
       }`;
-      bubble.innerHTML = `<span>${isHop0 ? "🎯" : "🔗"}</span> <span>${esc(nd.label)}</span>`;
-      bubble.onclick = () => loadAndOpenConcept(nd.id);
+      const isSource = nd.type === "source";
+      bubble.innerHTML = `<span>${isSource ? "📚" : isHop0 ? "🎯" : "🔗"}</span> <span>${esc(nd.label)}</span>`;
+      bubble.onclick = () => (isSource ? loadAndOpenSource(nd.id.replace(/^source:/, "")) : loadAndOpenConcept(nd.id));
       vizContainer.appendChild(bubble);
     });
 
     showToast("Recherche GraphRAG terminée.", "success");
   } catch (err) {
     showToast(`Erreur GraphRAG : ${err.message}`, "error");
+  }
+}
+
+async function loadAndOpenSource(slug) {
+  try {
+    const data = await apiGet(`/api/sources/${encodeURIComponent(slug)}`);
+    openMarkdownModal(`Source : ${data.title}`, data.raw_markdown);
+  } catch (err) {
+    showToast(`Source introuvable : ${err.message}`, "error");
   }
 }
 
@@ -1544,6 +1572,9 @@ function bindDelegatedActions() {
     switch (action) {
       case "open-concept":
         loadAndOpenConcept(slug);
+        break;
+      case "open-source":
+        loadAndOpenSource(slug);
         break;
       case "toggle-chat":
         toggleChatMessages(sessionId, el);

@@ -646,6 +646,7 @@ def search_graphrag(
     primary_nodes = results.get("primary_nodes", [])
     linked_neighbors = results.get("linked_neighbors", [])
     episodic_traces = results.get("episodic_traces", [])
+    source_nodes = results.get("source_nodes", [])
 
     nodes: List[Dict[str, Any]] = []
     edges: List[Dict[str, Any]] = []
@@ -713,11 +714,29 @@ def search_graphrag(
                     "relation": "wikilink",
                 })
 
+    # Sources lues ou regardées (v0.7.2) : nœuds distincts, similarité déjà pondérée
+    for s in source_nodes:
+        nid = f"source:{s['slug']}"
+        if nid not in seen_node_ids:
+            seen_node_ids.add(nid)
+            nodes.append({
+                "id": nid,
+                "label": s["title"],
+                "type": "source",
+                "hop": 0,
+                "topic": s["semantic_topic"],
+                "similarity_pct": s.get("similarity_pct", 0),
+                "source_kind": s.get("source_kind", "web"),
+                "url": s.get("url", ""),
+                "excerpt": s.get("excerpt", ""),
+            })
+
     return {
         "query": q,
         "primary_nodes": primary_nodes,
         "linked_neighbors": linked_neighbors,
         "episodic_traces": episodic_traces,
+        "source_nodes": source_nodes,
         "nodes": nodes,
         "edges": edges,
     }
@@ -759,6 +778,28 @@ def get_concept_by_slug(slug: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.error("Erreur lors de la lecture du concept %s : %s", target_path, exc)
         raise HTTPException(status_code=500, detail=f"Erreur de lecture : {exc}")
+
+
+@app.get("/api/sources/{slug}")
+def get_source_by_slug(slug: str) -> Dict[str, Any]:
+    """Lit une fiche source de 04_Sources/Web ou 04_Sources/YouTube (v0.7.2)."""
+    clean_slug = slug[:-3] if slug.endswith(".md") else slug
+    for folder in (settings.WEB_SOURCES_DIR, settings.YOUTUBE_SOURCES_DIR):
+        try:
+            target_path = resolve_within(folder, f"{clean_slug}.md")
+        except UnsafePathError:
+            raise HTTPException(status_code=400, detail="Slug de source invalide.")
+        if target_path.exists():
+            parsed = parse_concept_file(target_path)
+            return {
+                "slug": target_path.stem,
+                "title": parsed.title_h1 or parsed.frontmatter.title,
+                "frontmatter": parsed.frontmatter.model_dump(),
+                "body": parsed.body,
+                "telemetry_lines": parsed.telemetry_lines,
+                "raw_markdown": target_path.read_text(encoding="utf-8", errors="replace"),
+            }
+    raise HTTPException(status_code=404, detail=f"Source '{slug}' introuvable.")
 
 
 # ==============================================================================

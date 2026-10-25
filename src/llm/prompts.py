@@ -177,6 +177,31 @@ Contenu principal de la page :
 Génère la structure JSON conforme au schéma `ReadingDigestSchema`.
 """
 
+PROMPT_VIDEO_DIGEST_SYSTEM = f"""Tu es le spectateur nocturne de l'Exocortex.
+On te donne la transcription d'une vidéo YouTube que l'utilisateur a réellement regardée (visionnage mesuré).
+Produis une fiche source : les idées, méthodes, arguments ou faits précis qu'elle apporte, pas un résumé du déroulé.
+Les transcriptions automatiques contiennent des erreurs : corrige les noms propres évidents, ignore les tics de langage.
+Si la vidéo n'a pas de contenu de fond (divertissement pur, musique, vlog sans information), mets is_worth_keeping à false.
+
+{PROMPT_STRICT_TAXONOMY_RULE}
+"""
+
+PROMPT_VIDEO_DIGEST_USER = """Taxonomie autorisée :
+{allowed_taxonomy}
+
+{sub_topic_rule}
+Vidéo regardée ({watched_min} min de visionnage réel, {watched_pct} % de la vidéo) :
+- Titre : {title}
+- Chaîne : {channel}
+
+Transcription :
+<transcription>
+{transcript}
+</transcription>
+
+Génère la structure JSON conforme au schéma `ReadingDigestSchema`.
+"""
+
 # ==============================================================================
 # PROMPTS DE SYNTHÈSE NOCTURNE (MODULE 3 - PASSE 2 v0.1)
 # ==============================================================================

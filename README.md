@@ -120,6 +120,7 @@ Chargez `browser_extension/` comme extension non empaquetée (`chrome://extensio
 - **Par défaut** : onglet actif (URL nettoyée, titre) et échanges sur Gemini, Claude et ChatGPT.
 - **Capture étendue** (v0.7.0, désactivée par défaut) : à activer dans la fenêtre de l'extension (icône de la barre d'outils, badge `ON`). Elle mesure l'engagement réel de lecture (temps au premier plan, défilement) et garde les passages sélectionnés plus de 2 s ou copiés. Le script est injecté sur les pages http(s) mais reste inerte tant que la capture n'est pas activée.
 - **Pages lues** (v0.7.1) : après une minute de lecture active, le contenu principal est extrait localement (Readability.js embarqué), digéré la nuit en fiche `04_Sources/Web/` et listé dans la section « Lectures & surlignages » du journal. Le texte brut est effacé après `WEB_CONTENT_RETENTION_DAYS` jours.
+- **YouTube « Deep Watch »** (v0.7.2) : intervalles réellement vus, vitesse, pauses ; une vidéo vue à 70 % ou 10 min d'affilée voit sa transcription lue depuis la piste de sous-titres du lecteur, digérée la nuit en fiche `04_Sources/YouTube/`. La recherche GraphRAG interroge vos fiches et ces sources (pondérées par `GRAPHRAG_SOURCES_WEIGHT`).
 - **Pause 1 h** (badge `II`) : suspend toute la télémétrie de l'extension.
 - Jamais de capture en navigation privée (`incognito: not_allowed`), sur les domaines sensibles ni sur les pages dont le titre contient un terme de la liste noire : la liste est servie par le récepteur et appliquée avant tout envoi, puis contrôlée de nouveau à la réception.
 
