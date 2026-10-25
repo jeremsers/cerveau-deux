@@ -49,10 +49,11 @@ class ConceptDocument(BaseModel):
 class VectorStore:
     """Wrapper LanceDB embarqué haute performance pour le coffre Exocortex."""
 
-    def __init__(self, store_dir: Optional[Path] = None) -> None:
+    def __init__(self, store_dir: Optional[Path] = None, table_name: str = "concepts") -> None:
         self.store_dir = store_dir or settings.LANCEDB_DIR
         self.store_dir.mkdir(parents=True, exist_ok=True)
-        self.table_name = "concepts"
+        # « concepts » : vos fiches (02_Concepts) ; « sources » : lectures et vidéos digérées (v0.7.1)
+        self.table_name = table_name
         self._db = lancedb.connect(str(self.store_dir))
         self._table = None
         self._init_table()
@@ -171,7 +172,8 @@ class VectorStore:
     @property
     def sync_state_path(self) -> Path:
         """Empreintes des fiches déjà indexées (slug -> sha1 du fichier), hors du dossier LanceDB."""
-        return self.store_dir.parent / f"{self.store_dir.name}_sync_state.json"
+        suffix = "" if self.table_name == "concepts" else f"_{self.table_name}"
+        return self.store_dir.parent / f"{self.store_dir.name}{suffix}_sync_state.json"
 
     def _load_sync_state(self) -> Optional[Dict[str, str]]:
         try:
@@ -186,7 +188,7 @@ class VectorStore:
         except Exception:
             return set()
 
-    def sync_all_concepts(self, concepts_dir: Optional[Path] = None) -> int:
+    def sync_all_concepts(self, concepts_dir: Optional[Path] = None, recursive: bool = False) -> int:
         """
         Synchronise 02_Concepts/ dans LanceDB de façon incrémentale (v0.5.7, C11) :
         - seules les fiches nouvelles ou modifiées (empreinte sha1 du fichier) sont ré-embarquées,
@@ -203,7 +205,8 @@ class VectorStore:
             return 0
 
         md_files = sorted(
-            f for f in target_dir.glob("*.md") if not f.name.startswith(("all-", "all_", "."))
+            f for f in (target_dir.rglob("*.md") if recursive else target_dir.glob("*.md"))
+            if not f.name.startswith(("all-", "all_", "."))
         )
         previous = self._load_sync_state()
         state: Dict[str, str] = dict(previous or {})
@@ -296,4 +299,14 @@ class VectorStore:
 
 # Instance globale
 vector_store = VectorStore()
+
+_sources_store: Optional[VectorStore] = None
+
+
+def get_sources_store() -> VectorStore:
+    """Table LanceDB `sources` (04_Sources/ : lectures web, vidéos), créée à la première utilisation (v0.7.1)."""
+    global _sources_store
+    if _sources_store is None or _sources_store.store_dir != settings.LANCEDB_DIR:
+        _sources_store = VectorStore(table_name="sources")
+    return _sources_store
 

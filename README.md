@@ -67,6 +67,7 @@ cerveau-deux/
     ├── 00_Meta/                     # Profil_Cognitif.md, Taxonomie_Tags.md, bootloader, registre du bruit
     ├── 01_Episodique/               # Journaux quotidiens (sections télémétrie et sessions IA)
     ├── 02_Concepts/                 # Fiches atomiques, _Archive_Merged/, _Quarantine/
+    ├── 04_Sources/                  # Lectures web et vidéos digérées (Web/, YouTube/), table LanceDB `sources`
     ├── 03_Kanban_Specs/             # Specs par projet et AGENT_QUEUE.md
     ├── Google_Drive_Sync/           # 4 méga-documents pour Gemini Web
     └── _System_Buffer/              # telemetry.db, lancedb_store, screen_staging, voice_inbox, jetons
@@ -118,6 +119,7 @@ Chargez `browser_extension/` comme extension non empaquetée (`chrome://extensio
 
 - **Par défaut** : onglet actif (URL nettoyée, titre) et échanges sur Gemini, Claude et ChatGPT.
 - **Capture étendue** (v0.7.0, désactivée par défaut) : à activer dans la fenêtre de l'extension (icône de la barre d'outils, badge `ON`). Elle mesure l'engagement réel de lecture (temps au premier plan, défilement) et garde les passages sélectionnés plus de 2 s ou copiés. Le script est injecté sur les pages http(s) mais reste inerte tant que la capture n'est pas activée.
+- **Pages lues** (v0.7.1) : après une minute de lecture active, le contenu principal est extrait localement (Readability.js embarqué), digéré la nuit en fiche `04_Sources/Web/` et listé dans la section « Lectures & surlignages » du journal. Le texte brut est effacé après `WEB_CONTENT_RETENTION_DAYS` jours.
 - **Pause 1 h** (badge `II`) : suspend toute la télémétrie de l'extension.
 - Jamais de capture en navigation privée (`incognito: not_allowed`), sur les domaines sensibles ni sur les pages dont le titre contient un terme de la liste noire : la liste est servie par le récepteur et appliquée avant tout envoi, puis contrôlée de nouveau à la réception.
 

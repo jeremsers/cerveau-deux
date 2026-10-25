@@ -537,6 +537,38 @@ class DBManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_web_highlights_ts ON web_highlights(timestamp);")
             conn.execute("PRAGMA user_version = 6;")
 
+        if version < 7:
+            # Lecteur DOM local (v0.7.1) : contenu principal des pages réellement lues, à digérer la nuit
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS web_pages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url_hash TEXT NOT NULL UNIQUE,
+                    url TEXT NOT NULL,
+                    domain TEXT,
+                    title TEXT,
+                    byline TEXT,
+                    site_name TEXT,
+                    excerpt TEXT,
+                    text TEXT,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    first_seen DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    visits INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    semantic_topic TEXT,
+                    sub_topic TEXT,
+                    entities_json TEXT,
+                    summary TEXT,
+                    note_slug TEXT,
+                    digested_at DATETIME,
+                    text_purged_at DATETIME
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_web_pages_status ON web_pages(status, first_seen);")
+            conn.execute("PRAGMA user_version = 7;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -1970,6 +2002,147 @@ class DBManager:
             return [dict(r) for r in cur.fetchall()]
 
     # ==========================================================================
+    # LECTEUR DOM : PAGES LUES (v0.7.1)
+    # ==========================================================================
+
+    @staticmethod
+    def normalized_url_hash(url: str) -> str:
+        """Empreinte d'une URL déjà nettoyée : schéma et hôte en minuscules, sans « / » final ni fragment."""
+        import hashlib
+        from urllib.parse import urlparse, urlunparse
+
+        p = urlparse(url.strip())
+        path = p.path.rstrip("/") or "/"
+        canonical = urlunparse((p.scheme.lower(), p.netloc.lower(), path, p.params, p.query, ""))
+        return hashlib.sha1(canonical.encode("utf-8")).hexdigest()
+
+    def upsert_web_page(
+        self,
+        url: str,
+        domain: str,
+        title: str,
+        text: str,
+        byline: str = "",
+        site_name: str = "",
+        excerpt: str = "",
+        seen_at: Optional[datetime] = None,
+    ) -> str:
+        """
+        Enregistre le contenu principal d'une page lue. Une page déjà digérée n'est pas redigérée
+        (seule la visite est comptée) ; une page en attente garde le texte le plus long reçu.
+        Retourne le statut de la page.
+        """
+        ts = (seen_at or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        url_hash = self.normalized_url_hash(url)
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT id, status, char_count FROM web_pages WHERE url_hash = ?;", (url_hash,)).fetchone()
+            if row is None:
+                conn.execute(
+                    """
+                    INSERT INTO web_pages (url_hash, url, domain, title, byline, site_name, excerpt, text, char_count,
+                                           first_seen, last_seen)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (url_hash, url, domain, title, byline, site_name, excerpt, text, len(text), ts, ts),
+                )
+                return "pending"
+            conn.execute("UPDATE web_pages SET last_seen = ?, visits = visits + 1 WHERE id = ?;", (ts, row["id"]))
+            if row["status"] == "pending" and len(text) > (row["char_count"] or 0):
+                conn.execute(
+                    "UPDATE web_pages SET text = ?, char_count = ?, title = ?, excerpt = ? WHERE id = ?;",
+                    (text, len(text), title, excerpt, row["id"]),
+                )
+            return row["status"]
+
+    def get_pending_web_pages(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Pages en attente de digestion, avec leur engagement cumulé (temps actif, défilement)."""
+        with self.get_connection() as conn:
+            pages = [dict(r) for r in conn.execute(
+                "SELECT * FROM web_pages WHERE status = 'pending' AND text IS NOT NULL ORDER BY first_seen LIMIT ?;",
+                (limit,),
+            ).fetchall()]
+        for page in pages:
+            page.update(self.get_page_engagement(page["url"]))
+        return pages
+
+    def get_page_engagement(self, url: str) -> Dict[str, Any]:
+        with self.get_connection() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(active_sec), 0), COALESCE(MAX(max_scroll_pct), 0) FROM web_engagement WHERE url = ?;",
+                (url,),
+            ).fetchone()
+        return {"active_sec": int(row[0] or 0), "max_scroll_pct": float(row[1] or 0)}
+
+    def mark_web_page_digested(
+        self,
+        page_id: int,
+        status: str,
+        semantic_topic: Optional[str] = None,
+        sub_topic: Optional[str] = None,
+        entities: Optional[List[str]] = None,
+        summary: Optional[str] = None,
+        note_slug: Optional[str] = None,
+    ) -> None:
+        with self.get_connection() as conn:
+            conn.execute(
+                """
+                UPDATE web_pages SET status = ?, semantic_topic = ?, sub_topic = ?, entities_json = ?, summary = ?,
+                    note_slug = ?, digested_at = ?
+                WHERE id = ?;
+                """,
+                (status, semantic_topic, sub_topic, json.dumps(entities, ensure_ascii=False) if entities else None,
+                 summary, note_slug, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), page_id),
+            )
+
+    def get_web_pages_for_date(self, day: str) -> List[Dict[str, Any]]:
+        """Pages dont la lecture a commencé ce jour-là (sans leur texte), avec leur engagement."""
+        with self.get_connection() as conn:
+            pages = [dict(r) for r in conn.execute(
+                """
+                SELECT id, url, domain, title, status, semantic_topic, sub_topic, summary, note_slug, first_seen
+                FROM web_pages WHERE DATE(first_seen) = ? ORDER BY first_seen;
+                """,
+                (day,),
+            ).fetchall()]
+        for page in pages:
+            page.update(self.get_page_engagement(page["url"]))
+        return pages
+
+    def get_web_page_by_url(self, url: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            row = conn.execute(
+                "SELECT id, url, title, status, note_slug FROM web_pages WHERE url_hash = ?;", (self.normalized_url_hash(url),)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_web_activity_dates(self, since: str) -> List[str]:
+        """Dates (AAAA-MM-JJ) ayant des pages lues ou des surlignages depuis `since`."""
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT DATE(first_seen) FROM web_pages WHERE first_seen >= ?
+                UNION SELECT DATE(timestamp) FROM web_highlights WHERE timestamp >= ?;
+                """,
+                (since, since),
+            ).fetchall()
+        return sorted(r[0] for r in rows if r[0])
+
+    def purge_web_page_texts(self, older_than: str) -> int:
+        """
+        Efface le texte brut des pages vues pour la première fois avant `older_than` (rétention
+        WEB_CONTENT_RETENTION_DAYS) ; une page jamais digérée passe au statut « expired ».
+        """
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            conn.execute(
+                "UPDATE web_pages SET status = 'expired' WHERE status = 'pending' AND first_seen < ?;", (older_than,)
+            )
+            return conn.execute(
+                "UPDATE web_pages SET text = NULL, text_purged_at = ? WHERE text IS NOT NULL AND first_seen < ?;",
+                (now, older_than),
+            ).rowcount
+
+    # ==========================================================================
     # EXTENSION NAVIGATEUR : ENGAGEMENT & SURLIGNAGES (v0.7.0)
     # ==========================================================================
 
@@ -2036,6 +2209,12 @@ class DBManager:
         with self.get_connection() as conn:
             return [dict(r) for r in conn.execute(
                 f"SELECT * FROM web_engagement {clause} ORDER BY started_at;", params
+            ).fetchall()]
+
+    def get_web_highlights_for_url(self, url: str) -> List[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM web_highlights WHERE url = ? ORDER BY timestamp;", (url,)
             ).fetchall()]
 
     def get_web_highlights(self, day: Optional[str] = None) -> List[Dict[str, Any]]:

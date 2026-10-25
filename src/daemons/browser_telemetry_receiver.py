@@ -74,6 +74,9 @@ def extension_config() -> Dict[str, Any]:
         "highlight_hold_ms": settings.WEB_HIGHLIGHT_HOLD_MS,
         "engagement_flush_sec": settings.WEB_ENGAGEMENT_FLUSH_SEC,
         "engagement_idle_sec": settings.WEB_ENGAGEMENT_IDLE_SEC,
+        "page_content_min_active_sec": settings.WEB_CONTENT_MIN_ACTIVE_SEC,
+        "page_content_min_chars": settings.WEB_CONTENT_MIN_CHARS,
+        "page_content_max_chars": settings.WEB_CONTENT_MAX_CHARS,
     }
 
 
@@ -166,6 +169,7 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
             "/telemetry/chat_turn": self._handle_chat_turn,
             "/telemetry/engagement": self._handle_engagement,
             "/telemetry/highlight": self._handle_highlight,
+            "/telemetry/page_content": self._handle_page_content,
         }
         handler = routes.get(self.path)
         if handler:
@@ -224,6 +228,31 @@ class BrowserTelemetryRequestHandler(BaseHTTPRequestHandler):
             return
         created = self.server.db.insert_web_highlight(url, domain, title, text, context, trigger, page_session_id)
         self._send_json_response(HTTPStatus.OK, {"status": "ok", "created": created})
+
+    def _handle_page_content(self, data: Dict[str, Any]) -> None:
+        """
+        Gère POST /telemetry/page_content (v0.7.1) : contenu principal extrait localement par
+        Readability après WEB_CONTENT_MIN_ACTIVE_SEC secondes de lecture active.
+        Payload : {"url", "title", "text", "byline", "site_name", "excerpt"}
+        """
+        url = _http_url(data.get("url"))
+        title = str(data.get("title") or "").strip()[:300]
+        text = re.sub(r"[ \t]+", " ", str(data.get("text") or "")).strip()
+        text = re.sub(r"\n\s*\n+", "\n\n", text)[: settings.WEB_CONTENT_MAX_CHARS]
+        if not url or len(text) < settings.WEB_CONTENT_MIN_CHARS:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "Contenu de page invalide ou trop court")
+            return
+        domain = urlparse(url).hostname or ""
+        if is_payload_blacklisted(title, urls=(url, domain)) or contains_secret_disclosure(text):
+            self._reject_silently(domain)
+            return
+        status = self.server.db.upsert_web_page(
+            url, domain, title, text,
+            byline=str(data.get("byline") or "")[:200],
+            site_name=str(data.get("site_name") or "")[:200],
+            excerpt=str(data.get("excerpt") or "")[:500],
+        )
+        self._send_json_response(HTTPStatus.OK, {"status": "ok", "page_status": status})
 
     def _handle_tab_telemetry(self, data: Dict[str, Any]) -> None:
         """

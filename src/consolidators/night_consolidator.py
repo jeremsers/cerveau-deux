@@ -1137,6 +1137,14 @@ class NightConsolidator:
         except Exception as web_exc:
             logger.warning("Avertissement rattachement des captures navigateur : %s", web_exc)
 
+        # Passe « Lectures » (v0.7.1) : pages lues digérées en fiches 04_Sources/Web, section `lectures` des journaux
+        try:
+            from src.consolidators.reading_digest import run_reading_pass
+
+            run_reading_pass(self.db, use_llm=not self.cpu_only and llm_client.is_alive())
+        except Exception as read_exc:
+            logger.warning("Avertissement passe Lectures : %s", read_exc)
+
         # Identification des dates à traiter
         pending_llm_dates = self._load_pending_llm_dates()
         if target_date:

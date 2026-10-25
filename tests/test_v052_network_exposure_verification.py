@@ -165,7 +165,7 @@ def test_e6_content_script_limited_to_ai_platforms():
     étendue est injecté sur les pages http(s) mais inerte sans feu vert (tests v0.7.0).
     """
     manifest = json.loads((_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    by_script = {cs["js"][0]: cs["matches"] for cs in manifest["content_scripts"]}
+    by_script = {cs["js"][-1]: cs["matches"] for cs in manifest["content_scripts"]}
     assert set(by_script) == {"content_script.js", "capture_script.js"}
     assert all(any(d in m for d in ("gemini.google.com", "claude.ai", "chatgpt.com", "chat.openai.com")) for m in by_script["content_script.js"])
     assert "<all_urls>" not in by_script["capture_script.js"] and "file:///*" not in by_script["capture_script.js"]

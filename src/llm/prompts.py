@@ -146,6 +146,38 @@ semantic_topic choisi dans la liste, tags, résumé d'une phrase et corps Markdo
 """
 
 # ==============================================================================
+# PROMPT DE DIGESTION DES LECTURES WEB (v0.7.1)
+# ==============================================================================
+
+PROMPT_READING_DIGEST_SYSTEM = f"""Tu es le lecteur nocturne de l'Exocortex.
+On te donne le contenu principal d'une page web que l'utilisateur a réellement lue (temps actif mesuré).
+Produis une fiche source : ce que la page apporte de spécifique, pas une paraphrase ni un résumé encyclopédique.
+Les passages surlignés par l'utilisateur sont ce qui l'a marqué : appuie-toi d'abord sur eux.
+Si la page n'a pas de contenu de fond (connexion, liste de liens, page d'accueil, erreur), mets is_worth_keeping à false.
+
+{PROMPT_STRICT_TAXONOMY_RULE}
+"""
+
+PROMPT_READING_DIGEST_USER = """Taxonomie autorisée :
+{allowed_taxonomy}
+
+{sub_topic_rule}
+Page lue le {date_str} ({active_min} min de lecture active, {scroll_pct} % de la page parcourus) :
+- Titre : {title}
+- Site : {domain}
+
+Passages surlignés par l'utilisateur :
+{highlights_block}
+
+Contenu principal de la page :
+<page>
+{page_text}
+</page>
+
+Génère la structure JSON conforme au schéma `ReadingDigestSchema`.
+"""
+
+# ==============================================================================
 # PROMPTS DE SYNTHÈSE NOCTURNE (MODULE 3 - PASSE 2 v0.1)
 # ==============================================================================
 

@@ -1,12 +1,14 @@
 /**
- * Exocortex Cognitive Telemetry - Capture étendue (v0.7.0).
+ * Exocortex Cognitive Telemetry - Capture étendue (v0.7.0, lecteur DOM v0.7.1).
  * Injecté sur toutes les pages http(s), mais INERTE tant que l'utilisateur n'a pas activé la
  * capture étendue dans la fenêtre de l'extension : le script demande d'abord l'état au service
  * worker et s'arrête là si la capture est désactivée, en pause, la fenêtre privée, ou la page sur
  * la liste noire (domaines sensibles, termes du titre). Aucun écouteur n'est posé avant ce feu vert.
  *
  * Une fois actif : engagement réel (temps au premier plan avec activité, défilement maximal,
- * vitesse de défilement) et surlignages (sélection tenue plus de 2 s, ou copiée).
+ * vitesse de défilement), surlignages (sélection tenue plus de 2 s, ou copiée) et, après une
+ * minute de lecture active, contenu principal de la page extrait localement par Readability.js
+ * (Mozilla, Apache 2.0, embarqué dans l'extension : aucune requête externe).
  */
 
 (function () {
@@ -28,6 +30,9 @@
     const flushMs = (config.engagement_flush_sec || 60) * 1000;
     const holdMs = config.highlight_hold_ms || 2000;
     const maxChars = config.highlight_max_chars || 2000;
+    const contentMinActiveMs = (config.page_content_min_active_sec || 60) * 1000;
+    const contentMinChars = config.page_content_min_chars || 500;
+    const contentMaxChars = config.page_content_max_chars || 100000;
 
     // ------------------------------------------------------------------
     // Engagement réel
@@ -46,6 +51,7 @@
         scrollTimeMs: 0,
         lastScrollY: window.scrollY,
         lastScrollAt: 0,
+        contentSent: false,
       };
       lastFlushedMs = 0;
       updateScroll();
@@ -109,7 +115,37 @@
       if (foreground && (Date.now() - lastInput < idleMs || mediaPlaying())) {
         page.activeMs += 1000;
       }
+      if (!page.contentSent && page.activeMs >= contentMinActiveMs) {
+        page.contentSent = true;
+        sendPageContent();
+      }
     }, 1000);
+
+    // ------------------------------------------------------------------
+    // Lecteur DOM (v0.7.1) : une seule extraction par visite, sur une copie du document
+    // ------------------------------------------------------------------
+    function sendPageContent() {
+      if (typeof Readability !== "function") return;
+      let article = null;
+      try {
+        article = new Readability(document.cloneNode(true), { charThreshold: contentMinChars }).parse();
+      } catch (e) {
+        return;
+      }
+      const text = article && article.textContent ? article.textContent.replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim() : "";
+      if (text.length < contentMinChars) return;
+      chrome.runtime.sendMessage({
+        action: "PAGE_CONTENT",
+        payload: {
+          url: page.url,
+          title: (article.title || document.title || "").slice(0, 300),
+          byline: (article.byline || "").slice(0, 200),
+          site_name: (article.siteName || "").slice(0, 200),
+          excerpt: (article.excerpt || "").slice(0, 500),
+          text: text.slice(0, contentMaxChars),
+        },
+      });
+    }
 
     setInterval(flushEngagement, flushMs);
     document.addEventListener("visibilitychange", () => {

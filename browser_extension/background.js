@@ -245,6 +245,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message.action === "HIGHLIGHT") {
     sendExtendedCapture("/telemetry/highlight", sender.tab, message.payload || {});
     sendResponse({ status: "acknowledged" });
+  } else if (message.action === "PAGE_CONTENT") {
+    sendExtendedCapture("/telemetry/page_content", sender.tab, message.payload || {});
+    sendResponse({ status: "acknowledged" });
   }
   return false;
 });

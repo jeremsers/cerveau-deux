@@ -25,6 +25,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from src.config import normalize_to_macro_topic, settings
 from src.database.db_manager import DBManager
+from src.utils.episodic_journal import strip_sections
 from src.utils.markdown_io import parse_concept_file
 
 logger = logging.getLogger("Exocortex.DriveCompiler")
@@ -252,7 +253,8 @@ class DriveCompiler:
             for ep_file in sorted(settings.EPISODIC_DIR.glob("*.md"), reverse=True)[:7]:
                 try:
                     with open(ep_file, "r", encoding="utf-8") as ef:
-                        episodic_notes.append((ep_file.stem, self._redact_journal(ef.read().strip())))
+                        # Sections issues de la capture navigateur (lectures) jamais exportées (v0.7.1)
+                        episodic_notes.append((ep_file.stem, self._redact_journal(strip_sections(ef.read()).strip())))
                 except Exception as exc:
                     logger.warning("Erreur lecture note épisodique %s : %s", ep_file.name, exc)
 

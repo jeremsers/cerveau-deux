@@ -161,11 +161,11 @@ def test_link_web_rows_to_browser_activity(exo_env):
 
 def test_manifest_v070():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "0.7.0"
+    assert manifest["version"].startswith("0.7.")
     assert manifest["incognito"] == "not_allowed"
     assert {"storage", "alarms"} <= set(manifest["permissions"])
     assert manifest["action"]["default_popup"] == "popup.html"
-    capture = next(cs for cs in manifest["content_scripts"] if cs["js"] == ["capture_script.js"])
+    capture = next(cs for cs in manifest["content_scripts"] if cs["js"][-1] == "capture_script.js")
     assert capture["matches"] == ["http://*/*", "https://*/*"]
     assert "http://127.0.0.1/*" in capture["exclude_matches"]
 

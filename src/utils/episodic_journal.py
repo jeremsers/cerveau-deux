@@ -6,7 +6,8 @@ propre journal : un journal cold start bloquait la consolidation de son jour, et
 nocturne écrasait les sessions Gemini du jour le plus récent. Désormais un journal est composé de
 sections balisées, chacune remplacée séparément par son producteur :
 - `telemetrie`  : consolidation nocturne (activité écran, tunnels, synthèse) ;
-- `sessions_ia` : ingestion Takeout (sessions de chat de la journée).
+- `sessions_ia` : ingestion Takeout (sessions de chat de la journée) ;
+- `lectures`    : pages lues et passages surlignés (v0.7.1), jamais exportée vers Drive.
 Le frontmatter est fusionné clé par clé.
 """
 
@@ -22,7 +23,10 @@ from src.utils.atomic_io import atomic_write_text
 
 SECTION_TELEMETRY = "telemetrie"
 SECTION_AI_SESSIONS = "sessions_ia"
-SECTION_ORDER = (SECTION_TELEMETRY, SECTION_AI_SESSIONS)
+SECTION_READINGS = "lectures"
+SECTION_ORDER = (SECTION_TELEMETRY, SECTION_AI_SESSIONS, SECTION_READINGS)
+# Sections tirées de la capture navigateur : jamais exportées vers Google Drive
+PRIVATE_SECTIONS = (SECTION_READINGS,)
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n?(.*)$", re.DOTALL)
 _SECTION_RE = re.compile(r"<!-- exo:section (\w+) -->\n?(.*?)\n?<!-- /exo:section \1 -->", re.DOTALL)
@@ -59,6 +63,15 @@ def read_journal(date_str: str) -> Tuple[Dict[str, Any], Dict[str, str]]:
         legacy_key = SECTION_AI_SESSIONS if frontmatter.get("origin") == "takeout_cold_start" else SECTION_TELEMETRY
         sections[legacy_key] = legacy_body
     return frontmatter, sections
+
+
+def strip_sections(text: str, sections=PRIVATE_SECTIONS) -> str:
+    """Retire d'un journal sérialisé les sections données (balises comprises)."""
+    for name in sections:
+        text = re.sub(
+            rf"\n*<!-- exo:section {name} -->.*?<!-- /exo:section {name} -->\n?", "\n", text, flags=re.DOTALL
+        )
+    return text
 
 
 def journal_has_section(date_str: str, section: str) -> bool:

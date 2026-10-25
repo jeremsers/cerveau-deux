@@ -437,6 +437,12 @@ class Settings(BaseModel):
     WEB_HIGHLIGHT_HOLD_MS: int = Field(default_factory=lambda: int(os.getenv("WEB_HIGHLIGHT_HOLD_MS", "2000")))
     WEB_ENGAGEMENT_FLUSH_SEC: int = Field(default_factory=lambda: int(os.getenv("WEB_ENGAGEMENT_FLUSH_SEC", "60")))
     WEB_ENGAGEMENT_IDLE_SEC: int = Field(default_factory=lambda: int(os.getenv("WEB_ENGAGEMENT_IDLE_SEC", "90")))
+    # Lecteur DOM et digestion nocturne des lectures (v0.7.1)
+    WEB_CONTENT_MIN_ACTIVE_SEC: int = Field(default_factory=lambda: int(os.getenv("WEB_CONTENT_MIN_ACTIVE_SEC", "60")))
+    WEB_CONTENT_MIN_CHARS: int = Field(default_factory=lambda: int(os.getenv("WEB_CONTENT_MIN_CHARS", "500")))
+    WEB_CONTENT_MAX_CHARS: int = Field(default_factory=lambda: int(os.getenv("WEB_CONTENT_MAX_CHARS", "100000")))
+    WEB_CONTENT_RETENTION_DAYS: int = Field(default_factory=lambda: int(os.getenv("WEB_CONTENT_RETENTION_DAYS", "14")))
+    WEB_DIGEST_MAX_PER_NIGHT: int = Field(default_factory=lambda: int(os.getenv("WEB_DIGEST_MAX_PER_NIGHT", "20")))
 
     # --- Compilation Google Drive : catégories jamais exportées (v0.5.2, D6) ---
     DRIVE_EXCLUDED_TOPICS: List[str] = Field(
@@ -595,6 +601,19 @@ class Settings(BaseModel):
         return self.VAULT_ROOT / "02_Concepts"
 
     @property
+    def SOURCES_DIR(self) -> Path:
+        """Lectures et vidéos digérées (v0.7.1) : séparées de 02_Concepts/, réservé à vos réflexions."""
+        return self.VAULT_ROOT / "04_Sources"
+
+    @property
+    def WEB_SOURCES_DIR(self) -> Path:
+        return self.SOURCES_DIR / "Web"
+
+    @property
+    def YOUTUBE_SOURCES_DIR(self) -> Path:
+        return self.SOURCES_DIR / "YouTube"
+
+    @property
     def SYSTEM_BUFFER_DIR(self) -> Path:
         return self.VAULT_ROOT / "_System_Buffer"
 
@@ -707,6 +726,8 @@ class Settings(BaseModel):
             self.META_DIR,
             self.EPISODIC_DIR,
             self.CONCEPTS_DIR,
+            self.WEB_SOURCES_DIR,
+            self.YOUTUBE_SOURCES_DIR,
             self.SYSTEM_BUFFER_DIR,
             self.SCREEN_STAGING_DIR,
             self.TAKEOUT_STAGING_DIR,
