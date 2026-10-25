@@ -219,15 +219,32 @@ def tag_units(db: DBManager, limit: Optional[int] = None) -> int:
             raise
         except Exception as exc:
             logger.warning("Lot de messages sociaux non classé (%s) : repris la nuit suivante.", exc)
+            for unit in batch:
+                _give_up_after_attempts(db, unit)
             continue
         by_id = {str(it.item_id).strip("[] "): it for it in res.items}
         for i, unit in enumerate(batch):
             item = by_id.get(str(i))
-            macro = normalize_to_macro_topic(item.semantic_topic) if item else "A_Trier"
-            sub, ents = db.resolve_taxonomy(macro, item.sub_topic if item else None, item.entities if item else [], _ts(unit["start_ts"]))
+            if item is None:
+                # Unité oubliée par le modèle : reste à classer (v0.9.5, I4), A_Trier après TAG_MAX_ATTEMPTS essais
+                tagged += _give_up_after_attempts(db, unit)
+                continue
+            macro = normalize_to_macro_topic(item.semantic_topic)
+            sub, ents = db.resolve_taxonomy(macro, item.sub_topic, item.entities, _ts(unit["start_ts"]))
             db.set_social_unit_tags(unit["unit_id"], macro, sub, ents)
             tagged += 1
     return tagged
+
+
+TAG_MAX_ATTEMPTS = 3
+
+
+def _give_up_after_attempts(db: DBManager, unit: Dict[str, Any]) -> int:
+    """Compte un essai sans classement ; au-delà de TAG_MAX_ATTEMPTS, l'unité est rangée A_Trier (1 si rangée)."""
+    if db.record_social_tag_attempt(unit["unit_id"]) >= TAG_MAX_ATTEMPTS:
+        db.set_social_unit_tags(unit["unit_id"], "A_Trier", None, [])
+        return 1
+    return 0
 
 
 # ==============================================================================
@@ -264,7 +281,8 @@ def record_belief(db: DBManager, statement: str, stance: str, unit: Dict[str, An
     evidence = {"unit_id": unit["unit_id"], "date": seen[:10], "source": unit["source"], "excerpt": unit["content"][:200]}
     for belief in db.get_beliefs():
         if belief["semantic_topic"] == unit.get("semantic_topic") and _similar(belief["statement"], statement):
-            if belief["stance"] == stance:
+            # Seul pour ↔ contre est une position contraire ; « nuancé » ajoute une source (v0.9.5, M2)
+            if belief["stance"] == stance or "nuancé" in (stance, belief["stance"]):
                 db.add_belief_evidence(belief["id"], seen, evidence)
                 return "evidence"
             if seen >= str(belief["last_seen"])[:19]:

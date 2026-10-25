@@ -209,7 +209,7 @@ def compute_month_facts(db: DBManager, month: date) -> Dict[str, Any]:
     all_cycles = report.current + report.history
     typical = report.typical_duration_days
     commits = db.get_git_commits(s, e)
-    series = daily_social_series(db.get_social_hourly_stats(s), db.get_daily_production_minutes(s))
+    series = daily_social_series(db.get_social_hourly_stats(s), db.get_daily_production_minutes(s), db.get_measured_days(s))
     series = [d for d in series if d["day"] < end.isoformat()]
     revisions_this_month = {b["id"] for b in db.get_beliefs(status=None) if str(b["first_seen"])[:7] == month_key}
     revised = [b for b in db.get_beliefs(status="revised") if b.get("revised_by") in revisions_this_month]

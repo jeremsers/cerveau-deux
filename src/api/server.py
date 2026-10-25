@@ -92,11 +92,12 @@ class TaskCreateRequest(BaseModel):
     summary_pitch: Optional[str] = Field("", description="Expression du besoin ou pitch")
     priority: Optional[int] = Field(2, ge=1, le=4, description="Priorité (1=urgent, 4=optionnel)")
     complexity: Optional[str] = Field("M", description="Complexité estimée (S, M, L, XL)")
-    initial_status: Optional[str] = Field("radar", description="Statut initial")
+    initial_status: Optional[str] = Field("radar", pattern="^(radar|needs_spec|ready_for_agent|in_progress|done|icebox)$", description="Statut initial")
 
 
 class TaskStatusUpdateRequest(BaseModel):
-    status: str = Field(..., description="Nouveau statut Kanban")
+    # Vocabulaire fermé (v0.9.5, S2) : un statut inconnu ferait disparaître la tâche de toutes les colonnes
+    status: str = Field(..., pattern="^(radar|needs_spec|ready_for_agent|in_progress|done|icebox)$", description="Nouveau statut Kanban")
 
 
 class SocraticChallengeRequest(BaseModel):
@@ -440,7 +441,7 @@ def get_social_overview(days: Optional[int] = Query(90, ge=1, le=3650)) -> Dict[
     db = _get_read_db()
     start = _period_start(days)
     hourly = db.get_social_hourly_stats(start)
-    series = daily_social_series(hourly, db.get_daily_production_minutes(start))
+    series = daily_social_series(hourly, db.get_daily_production_minutes(start), db.get_measured_days(start))
     phases = detect_social_phases(series)
     conversations = db.get_social_conversation_stats()
     if start:

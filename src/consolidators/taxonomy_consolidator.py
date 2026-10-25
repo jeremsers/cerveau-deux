@@ -147,12 +147,12 @@ def backfill_taxonomy(db: DBManager, max_items: Optional[int] = None, use_llm: b
                         raw_sub, raw_entities = cpu_match_sub_topic(item.get("text") or "", existing), []
                         if raw_sub:
                             stats["cpu_matched"] += 1
-                    if not raw_sub:
-                        stats["pending"] += 1
-                        continue
-                    sub, entities = db.resolve_taxonomy(macro, raw_sub, raw_entities)
+                    sub, entities = db.resolve_taxonomy(macro, raw_sub, raw_entities) if raw_sub else (None, [])
                     if not sub:
                         stats["pending"] += 1
+                        # Vu par le modèle sans résultat : compté, pour que la file avance (v0.9.5, I7)
+                        if llm_answered:
+                            db.record_backfill_attempt(kind, item["item_key"])
                         continue
                     stats["rows"] += db.apply_taxonomy_backfill(kind, item, sub, entities)
                     stats["items"] += 1

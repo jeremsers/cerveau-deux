@@ -140,6 +140,22 @@ class KanbanTaskRecord(BaseModel):
 # GESTIONNAIRE DE BASE DE DONNÉES SQLITE
 # ==============================================================================
 
+def social_dedup_key(source: str, message_id: str, timestamp: Any, author: str, content: str, conversation_id: str) -> str:
+    """
+    Clé de dédoublonnage d'un message social (v0.9.5, I8). Messenger n'a pas d'identifiant : l'export HTML date à la
+    minute, l'export JSON à la milliseconde ; la clé retient donc fil, auteur, minute et texte normalisé, pour qu'un
+    même fil importé dans les deux formats ne soit pas dédoublé. Discord garde son identifiant natif.
+    """
+    import hashlib
+
+    if source != "messenger":
+        return f"{source}:{message_id}"
+    minute = str(timestamp).replace("T", " ")[:16]
+    text = re.sub(r"\s+", " ", content or "").strip().lower()
+    digest = hashlib.sha1(f"{conversation_id}\x1f{author}\x1f{minute}\x1f{text}".encode("utf-8")).hexdigest()[:24]
+    return f"messenger:{digest}"
+
+
 # Durée forfaitaire d'une session de chat quand aucune mesure n'existe (estimation, A9)
 ESTIMATED_MIN_PER_CHAT_SESSION = 10
 
@@ -768,6 +784,37 @@ class DBManager:
                 cleaned = placeholder.sub("", snippet or "").strip()
                 conn.execute("UPDATE raw_activity SET ocr_snippet = ? WHERE id = ?;", (cleaned or None, row_id))
             conn.execute("PRAGMA user_version = 13;")
+
+        if version < 14:
+            # v0.9.5 : tentatives de classement (une unité ou un élément oublié par le modèle n'occupe plus la tête de
+            # file indéfiniment, I4/I7) et clé de dédoublonnage Messenger indépendante du format d'export (I8)
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(social_units);").fetchall()]
+            if "tag_attempts" not in columns:
+                conn.execute("ALTER TABLE social_units ADD COLUMN tag_attempts INTEGER NOT NULL DEFAULT 0;")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS taxonomy_backfill_attempts (
+                    kind TEXT NOT NULL, item_key TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (kind, item_key)
+                );
+                """
+            )
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(social_raw_messages);").fetchall()]
+            if "dedup_key" not in columns:
+                conn.execute("ALTER TABLE social_raw_messages ADD COLUMN dedup_key TEXT;")
+            rows = conn.execute(
+                "SELECT id, source, message_id, timestamp, author, content, conversation_id FROM social_raw_messages ORDER BY id;"
+            ).fetchall()
+            seen: Set[str] = set()
+            for r in rows:
+                key = social_dedup_key(r["source"], r["message_id"], r["timestamp"], r["author"], r["content"], r["conversation_id"])
+                if key in seen:
+                    conn.execute("DELETE FROM social_raw_messages WHERE id = ?;", (r["id"],))
+                else:
+                    seen.add(key)
+                    conn.execute("UPDATE social_raw_messages SET dedup_key = ? WHERE id = ?;", (key, r["id"]))
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_social_dedup ON social_raw_messages(dedup_key);")
+            conn.execute("PRAGMA user_version = 14;")
 
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
@@ -1442,11 +1489,15 @@ class DBManager:
             return "(aucun sous-domaine encore défini : propose-en un court et réutilisable)"
         return "\n".join(f"- {macro} : {', '.join(subs)}" for macro, subs in sorted(grouped.items()))
 
-    # Tables portant pilier et sous-domaine dans la même ligne (v0.6.1)
-    _TAXONOMY_TABLES = ("raw_activity", "historical_footprints", "git_commits")
+    # Tables portant pilier et sous-domaine dans la même ligne (v0.6.1), étendues aux tables 0.7 → 0.9
+    # (v0.9.5, I3) : usage, fusion, archivage et remise à zéro de « Divers » les traitent toutes
+    _TAXONOMY_TABLES = (
+        "raw_activity", "historical_footprints", "git_commits", "social_units", "web_pages", "youtube_videos",
+        "ideas", "beliefs",
+    )
 
     def get_sub_topic_usage(self) -> Dict[Tuple[str, str], int]:
-        """Nombre d'éléments (activités, sessions, empreintes, commits) rattachés à chaque (pilier, sous-domaine)."""
+        """Nombre d'éléments (toutes tables taxonomisées et sessions) rattachés à chaque (pilier, sous-domaine)."""
         usage: Dict[Tuple[str, str], int] = {}
         with self.get_connection() as conn:
             for table in self._TAXONOMY_TABLES:
@@ -1497,7 +1548,7 @@ class DBManager:
                 "UPDATE sub_topics SET merged_into = ? WHERE macro_topic = ? AND merged_into = ?;",
                 (target, macro_topic, source),
             )
-            for table in ("raw_activity", "historical_footprints", "git_commits"):
+            for table in self._TAXONOMY_TABLES:
                 moved += conn.execute(
                     f"UPDATE {table} SET sub_topic = ? WHERE semantic_topic = ? AND sub_topic = ?;",
                     (target, macro_topic, source),
@@ -1587,31 +1638,38 @@ class DBManager:
         Éléments déjà classés au niveau 1 mais sans sous-domaine, regroupés pour limiter les appels :
         signatures d'activité (exécutable + titre), sessions distillées, rafales Search/YouTube.
         La reprise est naturelle : un élément traité a un sous-domaine et ne revient plus.
+        File équitable (v0.9.5, I7) : les éléments les moins tentés passent d'abord, un élément resté sans
+        proposition après BACKFILL_MAX_ATTEMPTS passages n'est plus proposé, et les sessions `A_Trier` sont
+        écartées en SQL (elles n'occupent plus la limite).
         """
+        attempts = "LEFT JOIN taxonomy_backfill_attempts a ON a.kind = ? AND a.item_key = {key}"
         with self.get_connection() as conn:
             if kind == "activity":
+                key = "(r.executable || ' — ' || r.window_title)"
                 rows = conn.execute(
-                    """
-                    SELECT executable || ' — ' || window_title AS item_key, semantic_topic,
-                           executable, window_title, COUNT(*) AS n
-                    FROM raw_activity
-                    WHERE processed = 1 AND sub_topic IS NULL AND semantic_topic IS NOT NULL AND semantic_topic != 'A_Trier'
-                    GROUP BY executable, window_title, semantic_topic
-                    ORDER BY SUM(duration_sec) DESC LIMIT ?;
+                    f"""
+                    SELECT {key} AS item_key, r.semantic_topic, r.executable, r.window_title, COUNT(*) AS n
+                    FROM raw_activity r {attempts.format(key=key)}
+                    WHERE r.processed = 1 AND r.sub_topic IS NULL AND r.semantic_topic IS NOT NULL AND r.semantic_topic != 'A_Trier'
+                      AND COALESCE(a.attempts, 0) < ?
+                    GROUP BY r.executable, r.window_title, r.semantic_topic
+                    ORDER BY COALESCE(MAX(a.attempts), 0), SUM(r.duration_sec) DESC LIMIT ?;
                     """,
-                    (limit,),
+                    (kind, self.BACKFILL_MAX_ATTEMPTS, limit),
                 ).fetchall()
                 return [{**dict(r), "text": f"{r['executable']} : {r['window_title']}"} for r in rows]
             if kind == "session":
                 rows = conn.execute(
-                    """
-                    SELECT session_id AS item_key, extracted_topics_json, summary, generated_notes_json
-                    FROM chat_sessions
-                    WHERE sub_topic IS NULL AND distillation_status = 'success'
-                      AND extracted_topics_json IS NOT NULL AND extracted_topics_json NOT IN ('[]', '')
-                    ORDER BY timestamp_start DESC LIMIT ?;
+                    f"""
+                    SELECT s.session_id AS item_key, s.extracted_topics_json, s.summary, s.generated_notes_json
+                    FROM chat_sessions s {attempts.format(key="s.session_id")}
+                    WHERE s.sub_topic IS NULL AND s.distillation_status = 'success'
+                      AND s.extracted_topics_json IS NOT NULL AND s.extracted_topics_json NOT IN ('[]', '')
+                      AND json_valid(s.extracted_topics_json) AND COALESCE(json_extract(s.extracted_topics_json, '$[0]'), '') != 'A_Trier'
+                      AND COALESCE(a.attempts, 0) < ?
+                    ORDER BY COALESCE(a.attempts, 0), s.timestamp_start DESC LIMIT ?;
                     """,
-                    (limit,),
+                    (kind, self.BACKFILL_MAX_ATTEMPTS, limit),
                 ).fetchall()
                 result = []
                 for r in rows:
@@ -1631,18 +1689,33 @@ class DBManager:
                 return result
             if kind == "cluster":
                 rows = conn.execute(
-                    """
-                    SELECT cluster_id AS item_key, semantic_topic, GROUP_CONCAT(title_or_query, ' | ') AS text
-                    FROM historical_footprints
-                    WHERE cluster_id IS NOT NULL AND cluster_id != '' AND sub_topic IS NULL
-                      AND semantic_topic IS NOT NULL AND semantic_topic != 'A_Trier'
-                    GROUP BY cluster_id, semantic_topic
-                    ORDER BY cluster_id DESC LIMIT ?;
+                    f"""
+                    SELECT f.cluster_id AS item_key, f.semantic_topic, GROUP_CONCAT(f.title_or_query, ' | ') AS text
+                    FROM historical_footprints f {attempts.format(key="f.cluster_id")}
+                    WHERE f.cluster_id IS NOT NULL AND f.cluster_id != '' AND f.sub_topic IS NULL
+                      AND f.semantic_topic IS NOT NULL AND f.semantic_topic != 'A_Trier'
+                      AND COALESCE(a.attempts, 0) < ?
+                    GROUP BY f.cluster_id, f.semantic_topic
+                    ORDER BY COALESCE(MAX(a.attempts), 0), f.cluster_id DESC LIMIT ?;
                     """,
-                    (limit,),
+                    (kind, self.BACKFILL_MAX_ATTEMPTS, limit),
                 ).fetchall()
                 return [{**dict(r), "text": (r["text"] or "")[:600]} for r in rows]
         raise ValueError(f"Type d'élément inconnu : {kind}")
+
+    # Passages sans proposition exploitable au-delà desquels un élément n'est plus soumis au modèle (I7)
+    BACKFILL_MAX_ATTEMPTS = 3
+
+    def record_backfill_attempt(self, kind: str, item_key: str) -> None:
+        """Compte un passage sans sous-domaine retenu pour un élément de rétro-classification."""
+        with self.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO taxonomy_backfill_attempts (kind, item_key, attempts) VALUES (?, ?, 1)
+                ON CONFLICT(kind, item_key) DO UPDATE SET attempts = attempts + 1;
+                """,
+                (kind, item_key),
+            )
 
     def reset_fallback_sub_topics(self) -> Dict[str, int]:
         """
@@ -1651,7 +1724,7 @@ class DBManager:
         """
         counts: Dict[str, int] = {}
         with self.get_connection() as conn:
-            for table in ("raw_activity", "chat_sessions", "historical_footprints"):
+            for table in ("chat_sessions", *self._TAXONOMY_TABLES):
                 counts[table] = conn.execute(f"UPDATE {table} SET sub_topic = NULL WHERE sub_topic = ?;", (SUB_TOPIC_FALLBACK,)).rowcount
             counts["sub_topics"] = conn.execute("DELETE FROM sub_topics WHERE sub_topic = ?;", (SUB_TOPIC_FALLBACK,)).rowcount
             conn.execute("UPDATE entities SET sub_topic = NULL WHERE sub_topic = ?;", (SUB_TOPIC_FALLBACK,))
@@ -2393,8 +2466,17 @@ class DBManager:
             params.append(1 if beliefs_scanned else 0)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         lim = f" LIMIT {int(limit)}" if limit else ""
+        # Unités à classer : les moins tentées d'abord (une unité toujours oubliée ne bloque pas la file, I4)
+        order = "tag_attempts, start_ts" if tagged is False else "start_ts"
         with self.get_connection() as conn:
-            return [dict(r) for r in conn.execute(f"SELECT * FROM social_units {where} ORDER BY start_ts{lim};", params).fetchall()]
+            return [dict(r) for r in conn.execute(f"SELECT * FROM social_units {where} ORDER BY {order}{lim};", params).fetchall()]
+
+    def record_social_tag_attempt(self, unit_id: str) -> int:
+        """Compte une tentative de classement sans réponse du modèle ; retourne le nombre de tentatives."""
+        with self.get_connection() as conn:
+            conn.execute("UPDATE social_units SET tag_attempts = tag_attempts + 1 WHERE unit_id = ?;", (unit_id,))
+            row = conn.execute("SELECT tag_attempts FROM social_units WHERE unit_id = ?;", (unit_id,)).fetchone()
+            return int(row[0]) if row else 0
 
     def set_social_unit_tags(self, unit_id: str, macro: str, sub_topic: Optional[str], entities: List[str]) -> None:
         with self.get_connection() as conn:
@@ -2590,40 +2672,55 @@ class DBManager:
             ).fetchall()]
 
     def get_daily_production_minutes(self, start: Optional[str] = None) -> Dict[str, float]:
-        """Production active par jour : daily_metrics si consolidé, sinon somme des activités."""
+        """
+        Production active MESURÉE par jour : daily_metrics consolidé par la nuit, sinon somme des activités du
+        démon. Les journées estimées du cold start Takeout (forfait 0,7 × temps de chat) ne sont jamais
+        comptées comme de la production (v0.9.5, M1).
+        """
         out: Dict[str, float] = {}
         for row in self.get_production_by_hour(start):
             out[row["day"]] = out.get(row["day"], 0.0) + float(row["minutes"] or 0)
-        clause, params = ("WHERE date >= ?", [start[:10]]) if start else ("", [])
+        clause, params = ("AND date >= ?", [start[:10]]) if start else ("", [])
         with self.get_connection() as conn:
-            for d, sec in conn.execute(f"SELECT date, active_production_sec FROM daily_metrics {clause};", params).fetchall():
+            for d, sec in conn.execute(
+                f"SELECT date, active_production_sec FROM daily_metrics WHERE is_estimated = 0 {clause};", params
+            ).fetchall():
                 out[str(d)[:10]] = float(sec or 0) / 60.0
         return out
+
+    def get_measured_days(self, start: Optional[str] = None) -> Set[str]:
+        """Jours où le démon a mesuré du temps d'écran (production nulle comprise), base de la corrélation sociale."""
+        clause, params = ("WHERE timestamp_start >= ?", [start]) if start else ("", [])
+        with self.get_connection() as conn:
+            return {r[0] for r in conn.execute(f"SELECT DISTINCT DATE(timestamp_start) FROM raw_activity {clause};", params) if r[0]}
 
     # ==========================================================================
     # LOGS SOCIAUX BRUTS (v0.8.0)
     # ==========================================================================
 
     def insert_social_messages_batch(self, messages: List[Dict[str, Any]]) -> int:
-        """Insère des messages sociaux (dédoublonnés par message_id) ; retourne le nombre de nouveaux messages."""
+        """
+        Insère des messages sociaux, dédoublonnés par message_id et par clé de contenu (v0.9.5, I8 : un fil Messenger
+        importé en HTML puis en JSON n'est plus dédoublé) ; retourne le nombre de nouveaux messages.
+        """
         if not messages:
             return 0
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload = [
-            (
-                m["source"], m["message_id"], m["timestamp"].strftime("%Y-%m-%d %H:%M:%S") if isinstance(m["timestamp"], datetime) else str(m["timestamp"]),
-                m["author"], 1 if m["is_me"] else 0, m["content"], len(m["content"]), m["conversation_id"],
-                m.get("conversation_name"), m["conversation_type"], now,
-            )
-            for m in messages
-        ]
+        payload = []
+        for m in messages:
+            ts = m["timestamp"].strftime("%Y-%m-%d %H:%M:%S") if isinstance(m["timestamp"], datetime) else str(m["timestamp"])
+            payload.append((
+                m["source"], m["message_id"], ts, m["author"], 1 if m["is_me"] else 0, m["content"], len(m["content"]),
+                m["conversation_id"], m.get("conversation_name"), m["conversation_type"], now,
+                social_dedup_key(m["source"], m["message_id"], ts, m["author"], m["content"], m["conversation_id"]),
+            ))
         with self.get_connection() as conn:
             before = conn.total_changes
             conn.executemany(
                 """
                 INSERT OR IGNORE INTO social_raw_messages (source, message_id, timestamp, author, is_me, content, char_count,
-                    conversation_id, conversation_name, conversation_type, imported_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    conversation_id, conversation_name, conversation_type, imported_at, dedup_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 payload,
             )
@@ -3225,11 +3322,13 @@ class DBManager:
                     })
         return rows
 
-    def get_unattributed_commits(self, limit: int = 2000) -> List[Dict[str, Any]]:
+    def get_unattributed_commits(self, limit: int = 2000, retry_since: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Commits sans pilier, et (retry_since) commits rangés A_Trier depuis cette date, à réexaminer."""
+        clause, params = ("OR (semantic_topic = 'A_Trier' AND timestamp >= ?)", [retry_since]) if retry_since else ("", [])
         with self.get_connection() as conn:
             return [dict(r) for r in conn.execute(
-                "SELECT repo_path, commit_hash, timestamp FROM git_commits WHERE semantic_topic IS NULL ORDER BY timestamp LIMIT ?;",
-                (limit,),
+                f"SELECT repo_path, commit_hash, timestamp FROM git_commits WHERE semantic_topic IS NULL {clause} ORDER BY timestamp LIMIT ?;",
+                [*params, limit],
             ).fetchall()]
 
     def dominant_production_topic(self, end_ts: str, window_min: int = 60) -> Tuple[Optional[str], Optional[str]]:

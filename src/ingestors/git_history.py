@@ -18,8 +18,15 @@ from typing import Any, Dict, List, Optional, Set
 from src.config import settings
 from src.consolidators.kanban_engine import validate_repo_path
 from src.database.db_manager import DBManager
+from src.ingestors.takeout_parsers import to_local_naive
 
 logger = logging.getLogger("Exocortex.GitHistory")
+
+# `--since` filtre sur la date de commit, le repère stocké est la date d'auteur : marge de relecture pour ne pas
+# manquer un commit récupéré ou rebasé (le dédoublonnage par hash absorbe le recouvrement, v0.9.5, I9)
+SINCE_MARGIN_DAYS = 14
+# Commits rangés A_Trier faute d'activité : réexaminés tant qu'ils ont moins de N jours (activité classée plus tard)
+REATTRIBUTION_DAYS = 30
 
 _RECORD_SEP = "\x1e"
 _FIELD_SEP = "\x1f"
@@ -44,11 +51,8 @@ def _run_git(repo: Path, args: List[str], timeout: float = 30.0) -> str:
 
 
 def _to_local_naive(iso_ts: str) -> str:
-    """Horodatage ISO 8601 avec fuseau (git %aI) -> heure locale « YYYY-MM-DD HH:MM:SS »."""
-    dt = datetime.fromisoformat(iso_ts.strip())
-    if dt.tzinfo is not None:
-        dt = dt.astimezone().replace(tzinfo=None)
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
+    """Horodatage ISO 8601 avec fuseau (git %aI) -> heure LOCAL_TIMEZONE « YYYY-MM-DD HH:MM:SS » (v0.9.5, I9)."""
+    return to_local_naive(datetime.fromisoformat(iso_ts.strip())).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def parse_git_log(output: str) -> List[Dict[str, Any]]:
@@ -118,7 +122,10 @@ def collect_git_commits(db: DBManager, now: Optional[datetime] = None) -> Dict[s
             continue
         seen.add(str(repo))
         last = db.get_last_commit_timestamp(str(repo))
-        since = last or (now - timedelta(days=settings.GIT_HISTORY_INITIAL_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+        if last:
+            since = (datetime.strptime(str(last)[:19], "%Y-%m-%d %H:%M:%S") - timedelta(days=SINCE_MARGIN_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            since = (now - timedelta(days=settings.GIT_HISTORY_INITIAL_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
         try:
             output = _run_git(repo, ["log", "--all", "--no-merges", "--numstat", f"--since={since}", f"--format={GIT_LOG_FORMAT}"])
         except Exception as exc:
@@ -135,18 +142,20 @@ def collect_git_commits(db: DBManager, now: Optional[datetime] = None) -> Dict[s
         stats["repos"] += 1
     if stats["new_commits"]:
         logger.info("Historique Git : %d nouveau(x) commit(s) sur %d dépôt(s).", stats["new_commits"], stats["repos"])
-    stats["attributed"] = attribute_commits_to_topics(db)
+    stats["attributed"] = attribute_commits_to_topics(db, now=now)
     return stats
 
 
-def attribute_commits_to_topics(db: DBManager, window_min: int = 60) -> int:
+def attribute_commits_to_topics(db: DBManager, window_min: int = 60, now: Optional[datetime] = None) -> int:
     """
     Rattache chaque commit au pilier et au sous-domaine dominants de la production active dans
     l'heure qui le précède (v0.6.2). Sans activité correspondante (historique antérieur au démon),
-    le commit est rangé « A_Trier » pour ne pas être réexaminé chaque nuit.
+    le commit est rangé « A_Trier » ; depuis v0.9.5 (I9), un commit A_Trier récent (REATTRIBUTION_DAYS)
+    est réexaminé, son activité pouvant avoir été classée depuis.
     """
     attributed = 0
-    for c in db.get_unattributed_commits():
+    retry_since = ((now or datetime.now()) - timedelta(days=REATTRIBUTION_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    for c in db.get_unattributed_commits(retry_since=retry_since):
         macro, sub = db.dominant_production_topic(c["timestamp"], window_min=window_min)
         db.set_commit_topic(c["repo_path"], c["commit_hash"], macro or "A_Trier", sub if macro else None)
         attributed += 1 if macro else 0

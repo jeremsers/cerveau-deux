@@ -114,7 +114,11 @@ def test_reset_fallback_sub_topics(exo_env):
         conn.execute("INSERT INTO sub_topics (macro_topic, sub_topic, created_at, last_seen) VALUES (?, 'Divers', '2026-10-01', '2026-10-01');", (IA,))
         conn.execute("UPDATE raw_activity SET sub_topic = 'Divers' WHERE id = ?;", (rid,))
         conn.execute("UPDATE chat_sessions SET sub_topic = 'Divers';")
-    assert db.reset_fallback_sub_topics() == {"raw_activity": 1, "chat_sessions": 1, "historical_footprints": 0, "sub_topics": 1}
+    counts = db.reset_fallback_sub_topics()
+    # v0.9.5 (I3) : toutes les tables taxonomisées sont remises à classer, pas seulement les trois historiques
+    assert {k: counts[k] for k in ("raw_activity", "chat_sessions", "historical_footprints", "sub_topics")} == {
+        "raw_activity": 1, "chat_sessions": 1, "historical_footprints": 0, "sub_topics": 1}
+    assert {"social_units", "web_pages", "youtube_videos", "ideas", "beliefs", "git_commits"} <= set(counts)
     assert db.get_sub_topics() == []
 
 

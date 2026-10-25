@@ -606,8 +606,16 @@ def build_weekly_heatmaps(hourly_social: Iterable[Dict[str, Any]], hourly_produc
             "production": [[round(v, 1) for v in row] for row in production]}
 
 
-def daily_social_series(hourly_social: Iterable[Dict[str, Any]], production_by_day: Dict[str, float]) -> List[Dict[str, Any]]:
-    """Série quotidienne continue (jours sans message compris) : envoyés, reçus, production."""
+def daily_social_series(
+    hourly_social: Iterable[Dict[str, Any]],
+    production_by_day: Dict[str, float],
+    measured_days: Optional[Iterable[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Série quotidienne continue (jours sans message compris) : envoyés, reçus, production. `measured` vaut vrai
+    les jours où le démon a mesuré de l'activité (v0.9.5, M1) ; à défaut de liste, les jours à production > 0.
+    """
+    measured = set(measured_days) if measured_days is not None else None
     per_day: Dict[str, Dict[str, int]] = {}
     for r in hourly_social:
         d = per_day.setdefault(str(r["day"])[:10], {"sent": 0, "received": 0})
@@ -621,7 +629,9 @@ def daily_social_series(hourly_social: Iterable[Dict[str, Any]], production_by_d
     while day <= end:
         key = day.isoformat()
         values = per_day.get(key, {"sent": 0, "received": 0})
-        series.append({"day": key, **values, "production_min": round(production_by_day.get(key, 0.0), 1)})
+        production = round(production_by_day.get(key, 0.0), 1)
+        series.append({"day": key, **values, "production_min": production,
+                       "measured": key in measured if measured is not None else production > 0})
         day += timedelta(days=1)
     return series
 
@@ -675,12 +685,15 @@ def _pearson(xs: List[float], ys: List[float]) -> Optional[float]:
 
 def social_production_correlation(series: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
-    Pics sociaux face à la production du jour (et du lendemain), sur les jours ayant de la production
-    mesurée. Indice : corrélation de Pearson ; « procrastination » si elle est franchement négative
-    (les jours très sociaux sont peu productifs), « validation » si elle est franchement positive
-    (la sociabilité accompagne les jours productifs), « indépendant » sinon.
+    Pics sociaux face à la production du jour (et du lendemain), sur les jours MESURÉS par le démon,
+    production nulle comprise : une journée très sociale sans aucune production est le signal même de la
+    procrastination (v0.9.5, M1). Indice : corrélation de Pearson ; « procrastination » si elle est
+    franchement négative, « validation » si elle est franchement positive, « indépendant » sinon.
     """
-    measured = [s for s in series if s.get("production_min", 0) > 0]
+    def is_measured(s: Dict[str, Any]) -> bool:
+        return bool(s["measured"]) if "measured" in s else s.get("production_min", 0) > 0
+
+    measured = [s for s in series if is_measured(s)]
     result: Dict[str, Any] = {"days": len(measured), "same_day_r": None, "next_day_r": None, "verdict": "données insuffisantes",
                               "peak_days_production_min": None, "other_days_production_min": None}
     if len(measured) < CORRELATION_MIN_DAYS:
@@ -689,8 +702,11 @@ def social_production_correlation(series: List[Dict[str, Any]]) -> Dict[str, Any
     prod = [float(s["production_min"]) for s in measured]
     result["same_day_r"] = _pearson(social, prod)
     by_day = {s["day"]: s for s in series}
-    pairs = [(float(s["sent"] + s["received"]), float(by_day[(date.fromisoformat(s["day"]) + timedelta(days=1)).isoformat()]["production_min"]))
-             for s in series if (date.fromisoformat(s["day"]) + timedelta(days=1)).isoformat() in by_day]
+    pairs = []
+    for s in series:
+        nxt = by_day.get((date.fromisoformat(s["day"]) + timedelta(days=1)).isoformat())
+        if nxt and is_measured(nxt):
+            pairs.append((float(s["sent"] + s["received"]), float(nxt["production_min"])))
     if len(pairs) >= CORRELATION_MIN_DAYS:
         result["next_day_r"] = _pearson([p[0] for p in pairs], [p[1] for p in pairs])
     threshold = sorted(social)[int(len(social) * 0.8)]
