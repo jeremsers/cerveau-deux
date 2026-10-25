@@ -11,6 +11,7 @@ tickets « radar ». La promotion en tâche Kanban se fait d'un clic depuis le C
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from datetime import datetime, timedelta
@@ -222,3 +223,99 @@ def promote_idea(db: DBManager, idea_id: int, project_id: str = "exocortex", kan
     )
     db.set_idea_status(idea_id, "promoted", promoted_task_id=task_id)
     return task_id
+
+
+# ==============================================================================
+# LANCEUR DE SESSION SOCRATIQUE (v0.9.1)
+# ==============================================================================
+
+SOCRATIC_SESSION_CONTRACT = """Tu es mon partenaire socratique pour faire mûrir une idée. Règles :
+1. Une seule question à la fois, et attends ma réponse avant la suivante.
+2. Commence par me faire préciser le problème réel que l'idée résout et pour qui.
+3. Fais émerger mes hypothèses implicites, puis attaque la plus fragile avec mes propres positions passées (ci-dessous) quand elles la contredisent.
+4. Ne valide jamais par politesse : si une réponse est floue, dis-le et reformule la question.
+5. Parle comme moi (registre, longueur des phrases, vocabulaire décrits plus bas), sans imiter mes tics à outrance.
+6. Quand je tape « bilan », rends une fiche de décision : l'idée reformulée, les hypothèses validées et fragiles, les objections non levées, le plus petit premier pas testable en moins de deux heures, et le critère qui me dirait d'abandonner."""
+
+
+def _idea_query(idea: Dict[str, Any]) -> str:
+    return f"{idea['title']}. {idea.get('pitch') or ''}".strip()
+
+
+def find_ideas_by_text(db: DBManager, text: str, limit: int = 3) -> List[Dict[str, Any]]:
+    """Idées actives dont le titre ou le pitch recoupe le texte (recouvrement de mots racinisés)."""
+    query = _title_tokens(text)
+    scored = []
+    for idea in db.get_ideas():
+        if idea["status"] == "archived":
+            continue
+        other = _title_tokens(_idea_query(idea))
+        if query and other:
+            score = len(query & other) / math.sqrt(len(query) * len(other))
+            if score >= 0.3:
+                scored.append((score, idea))
+    return [i for _, i in sorted(scored, key=lambda p: -p[0])[:limit]]
+
+
+def build_socratic_session_prompt(db: DBManager, idea: Dict[str, Any], graph_rag: Any = None) -> str:
+    """
+    Prompt prêt à coller dans une IA de conversation (motif du context pack Kanban) : contrat de session,
+    l'idée et ses mentions, ce que vous avez déjà écrit, lu ou regardé sur le sujet (GraphRAG), vos
+    positions liées, et comment vous pensez et écrivez (profil de style, lexique).
+    """
+    from src.consolidators.socratic_engine import _overlap, _tokens
+
+    lines = ["# Session socratique — " + idea["title"], "", "## Contrat", "", SOCRATIC_SESSION_CONTRACT, "",
+             "## L'idée", "", f"**{idea['title']}**", ""]
+    if idea.get("pitch"):
+        lines += [idea["pitch"], ""]
+    if idea.get("semantic_topic"):
+        lines.append(f"- Domaine : {idea['semantic_topic']}" + (f" / {idea['sub_topic']}" if idea.get("sub_topic") else ""))
+    if idea.get("first_seen"):
+        lines.append(f"- Mentionnée {idea.get('mentions', 1)} fois, du {str(idea['first_seen'])[:10]} au {str(idea['last_seen'])[:10]}")
+    for s in idea.get("sources", [])[-8:]:
+        lines.append(f"  - {KIND_LABELS.get(s.get('kind'), s.get('kind'))} du {s.get('date', '?')} : « {s.get('excerpt', '')[:240]} »")
+    lines.append("")
+
+    if graph_rag is not None:
+        try:
+            found = graph_rag.search_hybrid(_idea_query(idea), top_k=4, neighbor_k=2)
+            notes = found.get("primary_nodes", []) + found.get("linked_neighbors", [])
+            if notes:
+                lines += ["## Ce que j'ai déjà écrit sur le sujet (mes fiches)", ""]
+                lines += [f"### {n.get('title')}\n{(n.get('excerpt') or '')[:500]}\n" for n in notes]
+            if found.get("source_nodes"):
+                lines += ["## Ce que j'ai lu ou regardé sur le sujet", ""]
+                lines += [f"- {s.get('title')} : {(s.get('excerpt') or '')[:300]}" for s in found["source_nodes"]]
+                lines.append("")
+        except Exception as exc:
+            logger.warning("Recherche GraphRAG impossible pour la session socratique : %s", exc)
+
+    query = _tokens(_idea_query(idea))
+    beliefs = sorted(((b, _overlap(query, b["statement"])) for b in db.get_beliefs(status=None)), key=lambda p: -p[1])
+    related = [b for b, score in beliefs if score >= 0.15][:8]
+    if related:
+        lines += ["## Mes positions passées liées", ""]
+        for b in related:
+            state = " (révisée depuis)" if b["status"] == "revised" else ""
+            lines.append(f"- « {b['statement']} » — {b['stance']}, depuis le {str(b['first_seen'])[:10]}{state}")
+        lines.append("")
+
+    try:
+        cache = json.loads((settings.SYSTEM_BUFFER_DIR / "social_style_cache.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        cache = {}
+    if cache:
+        lines += ["## Comment je pense et j'écris", ""]
+        if cache.get("synthesis"):
+            lines += [cache["synthesis"].strip(), ""]
+        metrics = cache.get("metrics") or {}
+        if metrics:
+            lines.append(f"- Phrases de {metrics.get('avg_sentence_words')} mots en moyenne ; connecteurs favoris : "
+                         + ", ".join(list((metrics.get("connectors_per_1000") or {}))[:5]))
+        lexicon = [e for e in cache.get("lexicon") or [] if e.get("definition")][:15]
+        if lexicon:
+            lines.append("- Mon lexique : " + " ; ".join(f"« {e['expression']} » = {e['definition']}" for e in lexicon))
+        lines.append("")
+    lines += ["## Pour commencer", "", "Pose-moi ta première question."]
+    return "\n".join(lines).rstrip() + "\n"

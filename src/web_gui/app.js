@@ -1311,7 +1311,8 @@ function renderIdeaCard(idea) {
     `<li><span class="text-slate-500">${esc(IDEA_KIND_LABELS[s.kind] || s.kind)} · ${esc(s.date)}</span> ${esc((s.excerpt || "").slice(0, 140))}</li>`).join("");
   const actions = idea.status === "promoted"
     ? `<span class="text-[11px] text-emerald-300">Tâche ${esc(idea.promoted_task_id || "")}</span>`
-    : `<button type="button" data-action="idea-promote" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px]">Promouvoir en tâche</button>
+    : `<button type="button" data-action="idea-socratic" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 text-[11px]">🧠 Session socratique</button>
+       <button type="button" data-action="idea-promote" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px]">Promouvoir en tâche</button>
        ${idea.status !== "incubation" ? `<button type="button" data-action="idea-status" data-status="incubation" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-cyber-800 border border-cyber-700 text-slate-200 text-[11px]">Incuber</button>` : ""}
        ${idea.status !== "archived" ? `<button type="button" data-action="idea-status" data-status="archived" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-cyber-800 border border-cyber-700 text-slate-400 text-[11px]">Archiver</button>` : ""}`;
   return `
@@ -1325,6 +1326,17 @@ function renderIdeaCard(idea) {
       <ul class="text-[10px] text-slate-400 space-y-0.5">${sources}</ul>
       <div class="flex flex-wrap gap-2">${actions}</div>
     </div>`;
+}
+
+async function copyIdeaSocraticPrompt(ideaId) {
+  try {
+    showToast("Préparation de la session socratique…", "info");
+    const data = await apiGet(`/api/ideas/${encodeURIComponent(ideaId)}/socratic-prompt`);
+    await copyToClipboard(data.prompt);
+    showToast(data.with_graphrag ? "Session socratique copiée : collez-la dans votre IA." : "Session copiée (sans recherche GraphRAG : GPU occupé).", "success");
+  } catch (err) {
+    showToast(`Session socratique impossible : ${err.message}`, "error");
+  }
 }
 
 async function promoteIdea(ideaId) {
@@ -1679,6 +1691,10 @@ function createKanbanCardElement(task) {
   const card = document.createElement("div");
   card.className = "kanban-card space-y-2";
   card.id = `card-${task.task_id}`;
+  // Glisser-déposer entre colonnes (v0.9.1)
+  card.draggable = true;
+  card.dataset.taskId = task.task_id;
+  card.dataset.status = task.status;
 
   const prioBadges = {
     1: '<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">P1</span>',
@@ -1808,6 +1824,57 @@ async function deleteTask(taskId) {
  * Délégation d'événements pour les éléments générés dynamiquement (v0.5.2, D2) :
  * remplace les attributs onclick/onchange inline, interdits par la Content-Security-Policy.
  */
+// Statut posé par un dépôt dans une colonne (la colonne « prêt / en cours » reçoit « prêt »)
+const KANBAN_DROP_STATUS = { radar: "radar", needs_spec: "needs_spec", ready_or_progress: "ready_for_agent", done: "done" };
+
+function bindKanbanDragAndDrop() {
+  document.addEventListener("dragstart", (e) => {
+    const card = e.target.closest?.(".kanban-card[draggable='true']");
+    if (!card) return;
+    e.dataTransfer.setData("text/plain", card.dataset.taskId);
+    e.dataTransfer.effectAllowed = "move";
+    card.classList.add("dragging");
+  });
+  document.addEventListener("dragend", (e) => {
+    e.target.closest?.(".kanban-card")?.classList.remove("dragging");
+    document.querySelectorAll(".kanban-col.drop-target").forEach((c) => c.classList.remove("drop-target"));
+  });
+  document.addEventListener("dragover", (e) => {
+    const col = e.target.closest?.(".kanban-col[data-col-status]");
+    if (!col) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    document.querySelectorAll(".kanban-col.drop-target").forEach((c) => c !== col && c.classList.remove("drop-target"));
+    col.classList.add("drop-target");
+  });
+  document.addEventListener("drop", (e) => {
+    const col = e.target.closest?.(".kanban-col[data-col-status]");
+    if (!col) return;
+    e.preventDefault();
+    col.classList.remove("drop-target");
+    const taskId = e.dataTransfer.getData("text/plain");
+    const target = KANBAN_DROP_STATUS[col.dataset.colStatus];
+    const card = document.getElementById(`card-${taskId}`);
+    const current = card?.dataset.status;
+    // Déposer une carte « en cours » dans sa propre colonne ne la ramène pas à « prêt »
+    if (!taskId || !target || current === target || (col.dataset.colStatus === "ready_or_progress" && current === "in_progress")) return;
+    changeTaskStatus(taskId, target);
+  });
+}
+
+async function quickAddKanbanTask(input) {
+  const title = (input.value || "").trim();
+  if (!title) return;
+  try {
+    await apiPost("/api/kanban/tasks", { project_id: state.activeProjectId, title });
+    input.value = "";
+    showToast("Tâche ajoutée au Radar.", "success");
+    await loadKanbanTasks();
+  } catch (err) {
+    showToast(`Échec création tâche : ${err.message}`, "error");
+  }
+}
+
 function bindDelegatedActions() {
   document.addEventListener("click", (e) => {
     const el = e.target.closest("[data-action]");
@@ -1822,6 +1889,9 @@ function bindDelegatedActions() {
         break;
       case "idea-promote":
         promoteIdea(el.dataset.ideaId);
+        break;
+      case "idea-socratic":
+        copyIdeaSocraticPrompt(el.dataset.ideaId);
         break;
       case "idea-status":
         setIdeaStatus(el.dataset.ideaId, el.dataset.status);
@@ -1851,6 +1921,7 @@ function bindDelegatedActions() {
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindDelegatedActions();
+  bindKanbanDragAndDrop();
   try {
     await loadVocabulary();
   } catch (err) {
@@ -1902,6 +1973,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("social-period")?.addEventListener("change", loadSocialView);
   document.getElementById("btn-socratic-challenge")?.addEventListener("click", runSocraticChallenge);
   document.getElementById("ideas-status-filter")?.addEventListener("change", loadIdeasView);
+  document.getElementById("kanban-quick-add")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") quickAddKanbanTask(e.target);
+  });
 
   // 4. Événements Vue 1 : Chronologie
   document.getElementById("timeline-date-select")?.addEventListener("change", (e) => {

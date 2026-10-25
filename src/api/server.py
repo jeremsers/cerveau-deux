@@ -836,6 +836,28 @@ def list_ideas(status: Optional[str] = Query(None, pattern="^(inbox|incubation|p
     return {"ideas": [i for i in ideas if not status or i["status"] == status], "counts": counts}
 
 
+@app.get("/api/ideas/{idea_id}/socratic-prompt")
+def get_idea_socratic_prompt(idea_id: int) -> Dict[str, Any]:
+    """
+    Prompt de session socratique pour une idée (v0.9.1), à coller dans une IA de conversation. La recherche
+    GraphRAG prend le verrou VRAM interactif ; si le GPU est pris, le prompt est construit sans elle.
+    """
+    from src.consolidators.idea_incubator import build_socratic_session_prompt
+
+    db = _get_read_db()
+    idea = db.get_idea(idea_id)
+    if not idea:
+        raise HTTPException(status_code=404, detail="Idée introuvable.")
+    try:
+        with llm_client.vram_session(timeout=5.0):
+            prompt = build_socratic_session_prompt(db, idea, graph_rag=_get_graph_rag())
+        with_rag = True
+    except VRAMBusyError:
+        prompt = build_socratic_session_prompt(db, idea, graph_rag=None)
+        with_rag = False
+    return {"id": idea_id, "prompt": prompt, "with_graphrag": with_rag}
+
+
 @app.post("/api/ideas/{idea_id}/status")
 def update_idea_status(idea_id: int, req: IdeaStatusRequest) -> Dict[str, Any]:
     if not kanban_engine.db.set_idea_status(idea_id, req.status):

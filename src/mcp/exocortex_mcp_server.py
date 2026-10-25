@@ -260,6 +260,32 @@ def mcp_challenge_idea(
         return {"error": f"GPU occupé par un autre processus Exocortex : {exc}", "idea": idea, "context": [], "challenge": None}
 
 
+def mcp_start_socratic_session(
+    idea_id: Optional[int] = None,
+    query: Optional[str] = None,
+    db_manager: Optional[DBManager] = None,
+) -> Dict[str, Any]:
+    """
+    Prompt de session socratique (v0.9.1) pour une idée de l'incubateur, désignée par son identifiant
+    ou retrouvée par un texte ; à défaut d'idée connue, le texte est traité comme une idée nouvelle.
+    """
+    from src.consolidators.idea_incubator import build_socratic_session_prompt, find_ideas_by_text
+
+    db = db_manager or DBManager(read_only=True)
+    idea = db.get_idea(int(idea_id)) if idea_id is not None else None
+    if idea is None and query:
+        matches = find_ideas_by_text(db, query, limit=1)
+        idea = matches[0] if matches else {"id": None, "title": query.strip()[:160], "pitch": "", "sources": [], "mentions": 0}
+    if idea is None:
+        return {"error": "Indiquez idea_id ou query.", "prompt": ""}
+    try:
+        with llm_client.vram_session(timeout=10.0):
+            prompt = build_socratic_session_prompt(db, idea, graph_rag=_shared_graph_rag(db_manager))
+    except VRAMBusyError:
+        prompt = build_socratic_session_prompt(db, idea, graph_rag=None)
+    return {"idea_id": idea.get("id"), "title": idea["title"], "prompt": prompt}
+
+
 # Alias pour conformité aux spécifications fonctionnelles
 search_exocortex_concepts = mcp_search_concepts
 get_concept_note = mcp_get_concept_note
@@ -375,6 +401,23 @@ MCP_TOOLS_SPEC = [
             "required": ["idea"],
         },
     },
+    {
+        "name": "start_socratic_session",
+        "description": "Construit le prompt d'une session socratique sur une idée de l'incubateur (identifiant ou texte) : l'idée et ses mentions, les fiches et sources liées, les positions passées, le style et le lexique de l'utilisateur.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "idea_id": {
+                    "type": "integer",
+                    "description": "Identifiant de l'idée dans l'incubateur",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Texte pour retrouver l'idée (ou décrire une idée nouvelle)",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -416,6 +459,9 @@ def build_tool_functions(
     def challenge_idea(idea: str, min_age_months: Optional[int] = None) -> Dict[str, Any]:
         return mcp_challenge_idea(idea, min_age_months, db_manager)
 
+    def start_socratic_session(idea_id: Optional[int] = None, query: Optional[str] = None) -> Dict[str, Any]:
+        return mcp_start_socratic_session(idea_id, query, db_manager)
+
     functions = {
         "search_exocortex_concepts": search_exocortex_concepts,
         "get_concept_note": get_concept_note,
@@ -423,6 +469,7 @@ def build_tool_functions(
         "get_session_history": get_session_history,
         "get_active_kanban_queue": get_active_kanban_queue,
         "challenge_idea": challenge_idea,
+        "start_socratic_session": start_socratic_session,
     }
     assert set(functions) == {spec["name"] for spec in MCP_TOOLS_SPEC}
     return functions

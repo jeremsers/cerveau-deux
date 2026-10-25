@@ -259,3 +259,13 @@ body {
   cursor: grabbing;
 }
 
+/* Glisser-déposer (v0.9.1) */
+.kanban-card.dragging {
+  opacity: 0.45;
+}
+
+.kanban-col.drop-target {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.06);
+}
+
