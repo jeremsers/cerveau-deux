@@ -1072,30 +1072,17 @@ class NightConsolidator:
         atomic_write_text(bootloader_file, content)
         logger.info("Context Bootloader généré avec succès : %s", bootloader_file.name)
 
-        # Injection dédupliquée des Open Loops dans le Kanban (statut 'radar')
+        # Open Loops versés dans l'incubateur d'idées (v0.9.0), et non plus directement dans le Kanban :
+        # dédoublonnés avec les idées connues, ils ne deviennent des tâches que sur promotion explicite
         if bootloader_data.detected_open_loops:
-            existing_tasks = kanban.db.get_kanban_tasks(project_id="exocortex")
-            existing_titles = {t["title"].strip().lower() for t in existing_tasks if t.get("title")}
+            try:
+                from src.consolidators.idea_incubator import add_open_loops
 
-            created_loops = 0
-            for loop in bootloader_data.detected_open_loops:
-                loop_title_norm = loop.title.strip().lower()
-                if loop_title_norm in existing_titles:
-                    continue
-                kanban.create_task(
-                    project_id="exocortex",
-                    title=loop.title.strip(),
-                    component_tag=loop.component_tag.strip() or "open-loop",
-                    summary_pitch=loop.summary_pitch.strip() or "Intention en suspens détectée lors de la consolidation nocturne.",
-                    priority=loop.priority,
-                    complexity=loop.complexity,
-                    initial_status="radar",
-                )
-                existing_titles.add(loop_title_norm)
-                created_loops += 1
-
-            if created_loops > 0:
-                logger.info("%d Open Loop(s) injecté(s) dans le Kanban en statut 'radar'.", created_loops)
+                loops = add_open_loops(self.db, bootloader_data.detected_open_loops, date_str,
+                                       use_embeddings=not self.cpu_only and llm_client.is_alive())
+                logger.info("Open Loops versés dans l'incubateur : %d nouveau(x), %d déjà connu(s).", loops["new"], loops["merged"])
+            except Exception as loop_exc:
+                logger.warning("Open Loops non versés dans l'incubateur : %s", loop_exc)
 
         return bootloader_file
 
@@ -1185,6 +1172,14 @@ class NightConsolidator:
             run_social_semantic_pass(self.db, use_llm=not self.cpu_only and llm_client.is_alive())
         except Exception as sem_exc:
             logger.warning("Avertissement passe sémantique sociale : %s", sem_exc)
+
+        # Incubateur d'idées (v0.9.0) : idées extraites des chats, mémos vocaux et messages du jour
+        try:
+            from src.consolidators.idea_incubator import run_incubator_pass
+
+            run_incubator_pass(self.db, use_llm=not self.cpu_only and llm_client.is_alive())
+        except Exception as idea_exc:
+            logger.warning("Avertissement incubateur d'idées : %s", idea_exc)
 
         # Passe « Lectures » (v0.7.1) : pages lues digérées en fiches 04_Sources/Web, section `lectures` des journaux
         try:

@@ -722,6 +722,42 @@ class DBManager:
             )
             conn.execute("PRAGMA user_version = 11;")
 
+        if version < 12:
+            # Incubateur d'idées (v0.9.0)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ideas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    pitch TEXT NOT NULL DEFAULT '',
+                    semantic_topic TEXT,
+                    sub_topic TEXT,
+                    entities_json TEXT,
+                    status TEXT NOT NULL DEFAULT 'inbox',
+                    mentions INTEGER NOT NULL DEFAULT 1,
+                    first_seen DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    sources_json TEXT NOT NULL DEFAULT '[]',
+                    embedding_json TEXT,
+                    promoted_task_id TEXT,
+                    updated_at DATETIME NOT NULL
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(status, last_seen);")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS idea_scan_cursor (
+                    kind TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    cursor TEXT,
+                    scanned_at DATETIME NOT NULL,
+                    PRIMARY KEY (kind, ref)
+                );
+                """
+            )
+            conn.execute("PRAGMA user_version = 12;")
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -2153,6 +2189,135 @@ class DBManager:
                 """
             )
             return [dict(r) for r in cur.fetchall()]
+
+    # ==========================================================================
+    # INCUBATEUR D'IDÉES (v0.9.0)
+    # ==========================================================================
+
+    IDEA_STATUSES = ("inbox", "incubation", "promoted", "archived")
+
+    def get_idea_cursor(self, kind: str, ref: str) -> Optional[str]:
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT cursor FROM idea_scan_cursor WHERE kind = ? AND ref = ?;", (kind, ref)).fetchone()
+            return row[0] if row else None
+
+    def set_idea_cursor(self, kind: str, ref: str, cursor: str) -> None:
+        with self.get_connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO idea_scan_cursor (kind, ref, cursor, scanned_at) VALUES (?, ?, ?, ?);",
+                (kind, ref, cursor, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            )
+
+    def get_idea_chat_candidates(self, since: str, limit: int = 60) -> List[Dict[str, Any]]:
+        """
+        Sessions de chat IA et mémos vocaux récents ayant des tours non encore lus par l'incubateur :
+        vos prompts (ou la transcription) des tours postérieurs au curseur de la session.
+        """
+        items: List[Dict[str, Any]] = []
+        with self.get_connection() as conn:
+            sessions = conn.execute(
+                "SELECT session_id, timestamp_end FROM chat_sessions WHERE timestamp_end >= ? ORDER BY timestamp_end DESC;",
+                (since,),
+            ).fetchall()
+            for s in sessions:
+                kind = "voice" if str(s["session_id"]).startswith("voice_") else "chat"
+                cur = conn.execute(
+                    "SELECT cursor FROM idea_scan_cursor WHERE kind = ? AND ref = ?;", (kind, s["session_id"])
+                ).fetchone()
+                after = int(cur[0]) if cur and str(cur[0]).lstrip("-").isdigit() else -1
+                turns = conn.execute(
+                    "SELECT turn_index, user_prompt FROM chat_messages WHERE session_id = ? AND turn_index > ? ORDER BY turn_index;",
+                    (s["session_id"], after),
+                ).fetchall()
+                text = "\n".join(t["user_prompt"].strip() for t in turns if t["user_prompt"] and t["user_prompt"].strip())
+                if turns:
+                    items.append({"kind": kind, "ref": s["session_id"], "cursor": str(turns[-1]["turn_index"]),
+                                  "date": str(s["timestamp_end"])[:19], "text": text[-1500:]})
+                if len(items) >= limit:
+                    break
+        return items
+
+    def get_idea_social_candidates(self, limit: int = 60) -> List[Dict[str, Any]]:
+        """Unités de pensée sociales jamais lues par l'incubateur, les plus récentes d'abord."""
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.unit_id, u.start_ts, u.content FROM social_units u
+                LEFT JOIN idea_scan_cursor c ON c.kind = 'social' AND c.ref = u.unit_id
+                WHERE c.ref IS NULL ORDER BY u.start_ts DESC LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+        return [{"kind": "social", "ref": r["unit_id"], "cursor": "1", "date": str(r["start_ts"])[:19], "text": r["content"][:1500]}
+                for r in rows]
+
+    def get_ideas(self, status: Optional[str] = None, with_embeddings: bool = False) -> List[Dict[str, Any]]:
+        clause, params = ("WHERE status = ?", [status]) if status else ("", [])
+        with self.get_connection() as conn:
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT * FROM ideas {clause} ORDER BY last_seen DESC, id DESC;", params
+            ).fetchall()]
+        for r in rows:
+            r["sources"] = json.loads(r.pop("sources_json") or "[]")
+            r["entities"] = json.loads(r.pop("entities_json") or "[]")
+            emb = r.pop("embedding_json")
+            if with_embeddings:
+                r["embedding"] = json.loads(emb) if emb else None
+        return rows
+
+    def get_idea(self, idea_id: int) -> Optional[Dict[str, Any]]:
+        return next((i for i in self.get_ideas() if i["id"] == idea_id), None)
+
+    def insert_idea(self, title: str, pitch: str, macro: Optional[str], sub_topic: Optional[str], entities: List[str],
+                    source: Dict[str, Any], seen_at: str, embedding: Optional[List[float]] = None) -> int:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO ideas (title, pitch, semantic_topic, sub_topic, entities_json, first_seen, last_seen, sources_json,
+                    embedding_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (title, pitch, macro, sub_topic, json.dumps(entities, ensure_ascii=False) if entities else None, seen_at, seen_at,
+                 json.dumps([source], ensure_ascii=False), json.dumps(embedding) if embedding else None, now),
+            )
+            return int(cur.lastrowid)
+
+    def add_idea_mention(self, idea_id: int, source: Dict[str, Any], seen_at: str, pitch: Optional[str] = None,
+                         incubation_threshold: int = 2) -> bool:
+        """
+        Nouvelle mention d'une idée existante (source distincte seulement) ; une idée mentionnée au moins
+        `incubation_threshold` fois passe de « inbox » à « incubation ». Retourne vrai si la mention est nouvelle.
+        """
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            row = conn.execute("SELECT sources_json, pitch, mentions, status FROM ideas WHERE id = ?;", (idea_id,)).fetchone()
+            if not row:
+                return False
+            sources = json.loads(row["sources_json"] or "[]")
+            if any(s.get("kind") == source.get("kind") and s.get("ref") == source.get("ref") for s in sources):
+                return False
+            sources = (sources + [source])[-30:]
+            mentions = row["mentions"] + 1
+            status = "incubation" if row["status"] == "inbox" and mentions >= incubation_threshold else row["status"]
+            new_pitch = pitch if pitch and len(pitch) > len(row["pitch"] or "") else row["pitch"]
+            conn.execute(
+                """
+                UPDATE ideas SET sources_json = ?, mentions = ?, status = ?, pitch = ?, first_seen = MIN(first_seen, ?),
+                    last_seen = MAX(last_seen, ?), updated_at = ? WHERE id = ?;
+                """,
+                (json.dumps(sources, ensure_ascii=False), mentions, status, new_pitch, seen_at, seen_at, now, idea_id),
+            )
+            return True
+
+    def set_idea_status(self, idea_id: int, status: str, promoted_task_id: Optional[str] = None) -> bool:
+        if status not in self.IDEA_STATUSES:
+            raise ValueError(f"Statut d'idée inconnu : {status}")
+        with self.get_connection() as conn:
+            return conn.execute(
+                "UPDATE ideas SET status = ?, promoted_task_id = COALESCE(?, promoted_task_id), updated_at = ? WHERE id = ?;",
+                (status, promoted_task_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), idea_id),
+            ).rowcount > 0
 
     # ==========================================================================
     # PASSE 2 SOCIALE : UNITÉS DE PENSÉE & CROYANCES (v0.8.2)

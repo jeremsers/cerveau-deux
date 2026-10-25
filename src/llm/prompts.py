@@ -301,6 +301,32 @@ Génère la structure JSON conforme au schéma `BiasReportSchema`.
 """
 
 # ==============================================================================
+# INCUBATEUR D'IDÉES (v0.9.0)
+# ==============================================================================
+
+PROMPT_IDEA_EXTRACTION_SYSTEM = f"""Tu es l'incubateur d'idées de l'Exocortex. On te donne des textes écrits par l'utilisateur
+(prompts à des IA, mémos vocaux, messages à ses proches). Repère les IDÉES qu'il émet : projets, envies de construire
+ou d'essayer quelque chose, hypothèses à creuser, intuitions de produit, d'article ou d'expérience.
+Ignore les questions purement factuelles, les tâches routinières, la logistique, les opinions sans projet.
+Pour chaque idée : un titre court et précis (pas une phrase du texte), un pitch de deux phrases au plus
+(quoi et pourquoi), et son classement dans la taxonomie. La plupart des textes ne contiennent aucune idée :
+renvoie alors une liste vide. Réponds uniquement en JSON valide conforme au schéma.
+
+{PROMPT_STRICT_TAXONOMY_RULE}
+"""
+
+PROMPT_IDEA_EXTRACTION_USER = """Taxonomie autorisée :
+{allowed_taxonomy}
+
+{sub_topic_rule}
+Textes (numéro entre crochets, nature, date) :
+{items_block}
+
+Réponds avec la structure JSON `IdeaExtractionBatch` : pour chaque texte contenant au moins une idée,
+`item_id` = numéro du texte et la liste `ideas`.
+"""
+
+# ==============================================================================
 # PROMPTS DE SYNTHÈSE NOCTURNE (MODULE 3 - PASSE 2 v0.1)
 # ==============================================================================
 

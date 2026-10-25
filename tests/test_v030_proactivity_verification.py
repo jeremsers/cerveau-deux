@@ -188,11 +188,11 @@ Détail de l'architecture.
         assert "- [ ] Tester la commande JSON-RPC tools/list" in content
         assert "[[Serveur MCP & GraphRAG]]" in content
 
-        # Vérification de l'injection dans le Kanban en statut 'radar'
-        tasks = consolidator.db.get_kanban_tasks(project_id="exocortex", statuses=["radar"])
-        titles = [t["title"] for t in tasks]
-        assert "Support du transport SSE pour Cursor" in titles
-        assert "Optimisation indexation IVF-PQ LanceDB" in titles
+        # v0.9.0 : les Open Loops vont dans l'incubateur d'idées, plus directement dans le Kanban
+        ideas = [i["title"] for i in consolidator.db.get_ideas(status="inbox")]
+        assert "Support du transport SSE pour Cursor" in ideas
+        assert "Optimisation indexation IVF-PQ LanceDB" in ideas
+        assert consolidator.db.get_kanban_tasks(project_id="exocortex", statuses=["radar"]) == []
 
         # 4. TEST D'IDEMPOTENCE STRICTE (Rejeu) : aucun doublon ne doit être créé
         consolidator.generate_executive_bootloader(
@@ -200,8 +200,9 @@ Détail de l'architecture.
             metric=metric,
             effective_model="gemma4:26b-a4b",
         )
-        tasks_after = consolidator.db.get_kanban_tasks(project_id="exocortex", statuses=["radar"])
-        assert len(tasks_after) == len(tasks), "L'injection d'Open Loops doit être strictement idempotente !"
+        ideas_after = consolidator.db.get_ideas()
+        assert len(ideas_after) == 2, "Le versement des Open Loops doit être strictement idempotent !"
+        assert all(i["mentions"] == 1 for i in ideas_after)
 
 
 def test_bootloader_offline_fallback(v030_env):

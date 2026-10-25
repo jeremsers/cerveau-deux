@@ -479,6 +479,11 @@ class Settings(BaseModel):
     # Moteur dialectique (v0.8.3) : ancienneté minimale du « passé » opposé à une idée, taille du contexte
     SOCRATIC_MIN_AGE_MONTHS: int = Field(default_factory=lambda: int(os.getenv("SOCRATIC_MIN_AGE_MONTHS", "6")))
     SOCRATIC_MAX_CONTEXT_ITEMS: int = Field(default_factory=lambda: int(os.getenv("SOCRATIC_MAX_CONTEXT_ITEMS", "8")))
+    # Incubateur d'idées (v0.9.0)
+    IDEA_SCAN_MAX_ITEMS_PER_NIGHT: int = Field(default_factory=lambda: int(os.getenv("IDEA_SCAN_MAX_ITEMS_PER_NIGHT", "60")))
+    IDEA_LOOKBACK_DAYS: int = Field(default_factory=lambda: int(os.getenv("IDEA_LOOKBACK_DAYS", "30")))
+    IDEA_DEDUP_SIMILARITY: float = Field(default_factory=lambda: float(os.getenv("IDEA_DEDUP_SIMILARITY", "0.85")))
+    IDEA_INCUBATION_MENTIONS: int = Field(default_factory=lambda: int(os.getenv("IDEA_INCUBATION_MENTIONS", "2")))
     DRIVE_INCLUDE_STYLE_PROFILE: bool = Field(
         default_factory=lambda: os.getenv("DRIVE_INCLUDE_STYLE_PROFILE", "true").strip().lower() in ("1", "true", "yes", "oui")
     )

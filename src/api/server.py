@@ -104,6 +104,14 @@ class SocraticChallengeRequest(BaseModel):
     min_age_months: Optional[int] = Field(None, ge=0, le=120, description="Ancienneté minimale des messages opposés")
 
 
+class IdeaStatusRequest(BaseModel):
+    status: str = Field(..., pattern="^(inbox|incubation|archived)$", description="Nouveau statut de l'idée")
+
+
+class IdeaPromoteRequest(BaseModel):
+    project_id: str = Field("exocortex", description="Projet Kanban de destination")
+
+
 class SpecIngestRequest(BaseModel):
     raw_markdown: str = Field(..., description="Contenu Markdown de la spécification")
     target_task_id: Optional[str] = Field(None, description="Task ID ciblé (optionnel)")
@@ -817,6 +825,34 @@ def socratic_challenge(req: SocraticChallengeRequest) -> Dict[str, Any]:
             return challenge_idea(_get_read_db(), req.idea, req.min_age_months, graph_rag=_get_graph_rag())
     except VRAMBusyError as exc:
         raise HTTPException(status_code=503, detail=f"GPU occupé, réessayez plus tard : {exc}")
+
+
+@app.get("/api/ideas")
+def list_ideas(status: Optional[str] = Query(None, pattern="^(inbox|incubation|promoted|archived)$")) -> Dict[str, Any]:
+    """Idées de l'incubateur (v0.9.0), les plus récemment mentionnées d'abord, avec les compteurs par statut."""
+    db = _get_read_db()
+    ideas = db.get_ideas()
+    counts = {s: sum(1 for i in ideas if i["status"] == s) for s in DBManager.IDEA_STATUSES}
+    return {"ideas": [i for i in ideas if not status or i["status"] == status], "counts": counts}
+
+
+@app.post("/api/ideas/{idea_id}/status")
+def update_idea_status(idea_id: int, req: IdeaStatusRequest) -> Dict[str, Any]:
+    if not kanban_engine.db.set_idea_status(idea_id, req.status):
+        raise HTTPException(status_code=404, detail="Idée introuvable.")
+    return {"id": idea_id, "status": req.status}
+
+
+@app.post("/api/ideas/{idea_id}/promote")
+def promote_idea_to_kanban(idea_id: int, req: IdeaPromoteRequest) -> Dict[str, Any]:
+    """Promotion d'une idée en tâche Kanban (statut « radar ») d'un clic."""
+    from src.consolidators.idea_incubator import promote_idea
+
+    try:
+        task_id = promote_idea(kanban_engine.db, idea_id, project_id=req.project_id, kanban=kanban_engine)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"id": idea_id, "status": "promoted", "task_id": task_id}
 
 
 @app.get("/api/sources/{slug}")

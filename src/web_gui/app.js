@@ -309,6 +309,9 @@ function loadViewData(viewName) {
     case "social":
       loadSocialView();
       break;
+    case "ideas":
+      loadIdeasView();
+      break;
   }
 }
 
@@ -1260,6 +1263,91 @@ function renderSocraticChallenge(data) {
 }
 
 // =============================================================================
+// VUE 9 : INCUBATEUR D'IDÉES (v0.9.0)
+// =============================================================================
+
+const IDEA_KIND_LABELS = { chat: "chat IA", voice: "mémo vocal", social: "message", open_loop: "open loop" };
+const IDEA_STATUS_LABELS = { inbox: "Boîte", incubation: "Incubation", promoted: "Promue", archived: "Archivée" };
+
+async function loadIdeasView() {
+  const status = document.getElementById("ideas-status-filter")?.value || "";
+  try {
+    const data = await apiGet(`/api/ideas${status ? `?status=${encodeURIComponent(status)}` : ""}`);
+    const ideas = status ? data.ideas : data.ideas.filter((i) => i.status === "inbox" || i.status === "incubation");
+    renderIdeas(ideas, data.counts || {});
+  } catch (err) {
+    showToast("Échec chargement de l'incubateur", "error");
+  }
+}
+
+function renderIdeas(ideas, counts) {
+  document.getElementById("ideas-counts").innerText = Object.entries(IDEA_STATUS_LABELS)
+    .map(([k, label]) => `${label} : ${counts[k] || 0}`).join(" · ");
+  const groups = {};
+  ideas.forEach((idea) => {
+    const macro = idea.semantic_topic || "A_Trier";
+    const sub = idea.sub_topic || "Sans sous-domaine";
+    ((groups[macro] = groups[macro] || {})[sub] = groups[macro][sub] || []).push(idea);
+  });
+  const container = document.getElementById("ideas-groups");
+  const macros = Object.keys(groups).sort();
+  if (macros.length === 0) {
+    container.innerHTML = `<p class="text-xs text-slate-500">Aucune idée dans cette vue.</p>`;
+    return;
+  }
+  container.innerHTML = macros.map((macro) => `
+    <div class="cyber-card p-4 space-y-3">
+      <h3 class="text-sm font-bold text-purple-300">#${esc(macro)}</h3>
+      ${Object.keys(groups[macro]).sort().map((sub) => `
+        <div class="space-y-2">
+          <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400">${esc(sub)}</h4>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${groups[macro][sub].map(renderIdeaCard).join("")}</div>
+        </div>`).join("")}
+    </div>`).join("");
+}
+
+function renderIdeaCard(idea) {
+  const sources = (idea.sources || []).slice(-3).map((s) =>
+    `<li><span class="text-slate-500">${esc(IDEA_KIND_LABELS[s.kind] || s.kind)} · ${esc(s.date)}</span> ${esc((s.excerpt || "").slice(0, 140))}</li>`).join("");
+  const actions = idea.status === "promoted"
+    ? `<span class="text-[11px] text-emerald-300">Tâche ${esc(idea.promoted_task_id || "")}</span>`
+    : `<button type="button" data-action="idea-promote" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px]">Promouvoir en tâche</button>
+       ${idea.status !== "incubation" ? `<button type="button" data-action="idea-status" data-status="incubation" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-cyber-800 border border-cyber-700 text-slate-200 text-[11px]">Incuber</button>` : ""}
+       ${idea.status !== "archived" ? `<button type="button" data-action="idea-status" data-status="archived" data-idea-id="${esc(idea.id)}" class="px-2 py-1 rounded bg-cyber-800 border border-cyber-700 text-slate-400 text-[11px]">Archiver</button>` : ""}`;
+  return `
+    <div class="p-3 bg-cyber-900 border border-cyber-700 rounded-lg space-y-2">
+      <div class="flex justify-between gap-2">
+        <span class="font-semibold text-slate-100 text-xs">${esc(idea.title)}</span>
+        <span class="text-[10px] font-mono text-cyber-cyan shrink-0">${esc(IDEA_STATUS_LABELS[idea.status] || idea.status)} · ${esc(idea.mentions)}×</span>
+      </div>
+      <p class="text-[11px] text-slate-300">${esc(idea.pitch)}</p>
+      <div class="text-[10px] text-slate-500">Depuis le ${esc(String(idea.first_seen).slice(0, 10))}, dernière mention le ${esc(String(idea.last_seen).slice(0, 10))}</div>
+      <ul class="text-[10px] text-slate-400 space-y-0.5">${sources}</ul>
+      <div class="flex flex-wrap gap-2">${actions}</div>
+    </div>`;
+}
+
+async function promoteIdea(ideaId) {
+  try {
+    const res = await apiPost(`/api/ideas/${encodeURIComponent(ideaId)}/promote`, { project_id: state.activeProjectId || "exocortex" });
+    showToast(`Idée promue en tâche ${res.task_id}`, "success");
+    state.loadedViews.delete("kanban");
+    loadIdeasView();
+  } catch (err) {
+    showToast(`Promotion impossible : ${err.message}`, "error");
+  }
+}
+
+async function setIdeaStatus(ideaId, status) {
+  try {
+    await apiPost(`/api/ideas/${encodeURIComponent(ideaId)}/status`, { status });
+    loadIdeasView();
+  } catch (err) {
+    showToast(`Mise à jour impossible : ${err.message}`, "error");
+  }
+}
+
+// =============================================================================
 // VUE 5 : EXPLORATEUR ÉPISTÉMIQUE (CHATS & EMPREINTES)
 // =============================================================================
 
@@ -1732,6 +1820,12 @@ function bindDelegatedActions() {
       case "open-source":
         loadAndOpenSource(slug);
         break;
+      case "idea-promote":
+        promoteIdea(el.dataset.ideaId);
+        break;
+      case "idea-status":
+        setIdeaStatus(el.dataset.ideaId, el.dataset.status);
+        break;
       case "toggle-chat":
         toggleChatMessages(sessionId, el);
         break;
@@ -1807,6 +1901,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("scales-obsession-level")?.addEventListener("change", loadScalesObsessions);
   document.getElementById("social-period")?.addEventListener("change", loadSocialView);
   document.getElementById("btn-socratic-challenge")?.addEventListener("click", runSocraticChallenge);
+  document.getElementById("ideas-status-filter")?.addEventListener("change", loadIdeasView);
 
   // 4. Événements Vue 1 : Chronologie
   document.getElementById("timeline-date-select")?.addEventListener("change", (e) => {
