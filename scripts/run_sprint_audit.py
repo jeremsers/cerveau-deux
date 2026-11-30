@@ -429,6 +429,83 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     return checks, details
 
 
+def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
+    """
+    Sondes & benchmarks CPU Sprint 3 (`sprint_03_moteur_differentiel_isomorphisme`) :
+    - Micro-parallaxe de session (active dès S3_T01 : stabilité, pivot, angles morts, < 1 ms CPU)
+    - Sonde 3 : Précision / rappel du delta longitudinal t1 -> t2 (hook prêt pour S3_T02)
+    - Sonde 4 : Taux de faux positifs d'isomorphisme < 15 % (hook prêt pour S3_T03)
+    - Latence bout-en-bout 7 étages < 50 ms & triage GBNF (hook prêt pour S3_T04)
+    """
+    import time
+
+    from packages.cognitive_core import compute_micro_parallax
+    from packages.schemas import AxisProjectionState, CompiledCognitiveFrame
+
+    now = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
+    f_prev = CompiledCognitiveFrame(
+        frame_id="frm_prev",
+        timestamp=now,
+        active_branch="IA_et_LLM_Local/RAG",
+        budget_k=2,
+        i_eff=0.5,
+        active_axes=[AxisProjectionState(axis_id="ax1", level=1, mu=0.6, variance=0.05, delta_theta=0.0)],
+    )
+    f_rev = CompiledCognitiveFrame(
+        frame_id="frm_rev",
+        timestamp=now,
+        active_branch="IA_et_LLM_Local/RAG",
+        budget_k=2,
+        i_eff=0.5,
+        active_axes=[AxisProjectionState(axis_id="ax1", level=1, mu=-0.5, variance=0.05, delta_theta=0.0)],
+    )
+    t0 = time.perf_counter()
+    for _ in range(100):
+        mp = compute_micro_parallax(f_rev, f_prev, {"ax1": 0.6, "ax_blind": 0.75})
+    mp_ms = ((time.perf_counter() - t0) * 1000.0) / 100.0
+    mp_ok = bool(mp.pivot_detected and "ax1" in mp.polarity_reversals and "ax_blind" in mp.blind_spots and mp_ms < 1.0)
+
+    checks = [
+        GateCheck(
+            name="Micro-parallaxe de session (`S3_T01`, pivots & angles morts)",
+            target="pivot + reversal + blind_spot (< 1 ms)",
+            measured=f"pivot={mp.pivot_detected}, rev={mp.polarity_reversals}, blind={mp.blind_spots} ({mp_ms:.3f} ms)",
+            passed=mp_ok,
+        ),
+        GateCheck(
+            name="Sonde 3 — Delta t1 -> t2 (hook S3_T02)",
+            target="P >= 85% / R >= 85% / F1 >= 0.85",
+            measured="PENDING (en attente S3_T02)",
+            passed=False,
+        ),
+        GateCheck(
+            name="Sonde 4 — Faux positifs isomorphisme (hook S3_T03)",
+            target="FPR < 15% / R >= 70%",
+            measured="PENDING (en attente S3_T03)",
+            passed=False,
+        ),
+        GateCheck(
+            name="Latence 7 étages CPU & triage transmission/GBNF (hook S3_T04)",
+            target="p95 < 50 ms / 0 troncature",
+            measured="PENDING (en attente S3_T04)",
+            passed=False,
+        ),
+    ]
+    details = {
+        "micro_parallax": {
+            "passed": mp_ok,
+            "avg_ms": round(mp_ms, 4),
+            "shift_magnitude": mp.shift_magnitude,
+            "polarity_reversals": mp.polarity_reversals,
+            "blind_spots": mp.blind_spots,
+        },
+        "sonde_3": {"status": "pending_S3_T02"},
+        "sonde_4": {"status": "pending_S3_T03"},
+        "transmission_gbnf": {"status": "pending_S3_T04"},
+    }
+    return checks, details
+
+
 SPRINT_SPECS: Dict[int, SprintAuditSpec] = {
     1: SprintAuditSpec(
         sprint_num=1,
@@ -482,6 +559,32 @@ SPRINT_SPECS: Dict[int, SprintAuditSpec] = {
             "tests/apps/test_s1_t03_snapshot_manager.py",
         ),
         benchmark_fn=_run_sprint_2_benchmarks,
+    ),
+    3: SprintAuditSpec(
+        sprint_num=3,
+        dir_name="sprint_03_moteur_differentiel_isomorphisme",
+        title="Sprint 3 — Moteur Différentiel (Micro/Macro-Parallaxe), Isomorphisme & Transmission GBNF",
+        pyflakes_paths=(
+            "packages",
+            "apps/exocortex",
+            "scripts/check_boundaries.py",
+            "scripts/run_sprint_audit.py",
+            "tests/packages",
+            "tests/apps",
+        ),
+        sprint_test_files=(
+            "tests/packages/test_s3_t01_micro_parallax.py",
+            "tests/apps/test_s3_t02_macro_parallax.py",
+            "tests/apps/test_s3_t03_isomorphism.py",
+            "tests/packages/test_s3_t04_transmission_gbnf.py",
+        ),
+        regression_test_files=(
+            "tests/packages/test_s2_t01_bipolar_projection.py",
+            "tests/packages/test_s2_t02_meta_axes_k3.py",
+            "tests/packages/test_s2_t03_satiety_subspace.py",
+            "tests/packages/test_s2_t04_dual_integral_seams.py",
+        ),
+        benchmark_fn=_run_sprint_3_benchmarks,
     ),
 }
 

@@ -21,12 +21,16 @@ from apps.exocortex.compiler.stage4_seams import (
     run_sprint2_calibration_and_latency,
     run_stages_1_to_5_pipeline,
 )
+from apps.exocortex.compiler.stage6_differential import (
+    evaluate_exocortex_micro_parallax,
+)
 
 __all__ = [
     "DEFAULT_EXOCORTEX_AXES",
     "DEFAULT_POLARITY_DATASET_PATH",
     "WeightedBelief",
     "build_exocortex_stage1_projector",
+    "evaluate_exocortex_micro_parallax",
     "evaluate_exocortex_seams",
     "evaluate_polarity_dataset",
     "evaluate_sonde_2_budget_k3",

@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from packages.memory_topology.embedding_bridge import l2_normalize
 from packages.schemas.contracts import (
     AxisProjectionState,
+    CompiledCognitiveFrame,
     CompilerHyperparams,
     SeamQualification,
 )
@@ -521,4 +522,107 @@ def evaluate_dual_integral_and_gate(
         is_seam=is_seam,
         seam_qualification=qualification,
         triggering_belief_ids=list(triggering_belief_ids or ()),
+    )
+
+
+# ==============================================================================
+# S3_T01 — MICRO-PARALLAXE DE SESSION (Delta P_session, PIVOTS & ANGLES MORTS)
+# ==============================================================================
+
+class MicroParallaxResult(BaseModel):
+    """Résultat de la micro-parallaxe court terme entre S(T) et S(T-1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shift_magnitude: float = Field(..., ge=0.0)
+    pivot_detected: bool
+    polarity_reversals: List[str] = Field(default_factory=list)
+    entered_axes: List[str] = Field(default_factory=list)
+    exited_axes: List[str] = Field(default_factory=list)
+    blind_spots: List[str] = Field(default_factory=list)
+
+
+def _flatten_frame_axis_scores(frame: CompiledCognitiveFrame) -> Dict[str, float]:
+    """Extrait `{axis_id: mu}` de tous les axes actifs (racine et enfants dépliés)."""
+    scores: Dict[str, float] = {}
+    for ax in frame.active_axes:
+        scores[ax.axis_id] = float(ax.mu)
+        for child in ax.children:
+            scores[child.axis_id] = float(child.mu)
+    return scores
+
+
+def compute_micro_parallax(
+    current_state: CompiledCognitiveFrame,
+    previous_state: Optional[CompiledCognitiveFrame],
+    branch_historical_axes: Dict[str, float],
+    projection_threshold: float = 0.15,
+    pivot_threshold: float = 0.35,
+    historical_salience_min: float = 0.50,
+    excluded_axis_ids: Optional[Sequence[str]] = None,
+) -> MicroParallaxResult:
+    """
+    Calcule la micro-parallaxe de session `Delta P_session` entre `S(T)` et `S(T-1)` :
+      - Angles morts (`blind_spots`) : axes historiquement forts (`|hist| >= historical_salience_min`)
+        mais absents de `S(T)` ou sous `projection_threshold`, toujours calculés dès le premier tour
+        (en excluant `excluded_axis_ids`).
+      - Si `previous_state is None` (premier tour) : `shift_magnitude = 0.0`, `pivot_detected = False`.
+      - Sinon : calcule la norme L2 RMS du déplacement, les axes entrés/sortis, les inversions
+        de signe (`polarity_reversals`) et lève `pivot_detected` sur inversion ou dépassement de `pivot_threshold`.
+    """
+    cur_map = _flatten_frame_axis_scores(current_state)
+    excluded = {str(a) for a in (excluded_axis_ids or ()) if a}
+
+    # Angles morts calculés systématiquement, y compris au premier tour
+    blind_spots = sorted(
+        aid
+        for aid, hist_val in branch_historical_axes.items()
+        if aid not in excluded
+        and abs(float(hist_val)) >= float(historical_salience_min)
+        and (aid not in cur_map or abs(cur_map[aid]) < float(projection_threshold))
+    )
+
+    if previous_state is None:
+        return MicroParallaxResult(
+            shift_magnitude=0.0,
+            pivot_detected=False,
+            polarity_reversals=[],
+            entered_axes=[],
+            exited_axes=[],
+            blind_spots=blind_spots,
+        )
+
+    prev_map = _flatten_frame_axis_scores(previous_state)
+    cur_ids = set(cur_map.keys())
+    prev_ids = set(prev_map.keys())
+    all_ids = sorted(cur_ids | prev_ids)
+
+    entered_axes = sorted(cur_ids - prev_ids)
+    exited_axes = sorted(prev_ids - cur_ids)
+
+    polarity_reversals: List[str] = []
+    for aid in sorted(cur_ids & prev_ids):
+        p_val = prev_map[aid]
+        c_val = cur_map[aid]
+        opposite = (p_val > 1e-6 and c_val < -1e-6) or (p_val < -1e-6 and c_val > 1e-6)
+        if opposite and abs(c_val - p_val) >= float(projection_threshold):
+            polarity_reversals.append(aid)
+
+    if not all_ids:
+        shift_magnitude = 0.0
+    else:
+        diffs = np.asarray(
+            [cur_map.get(aid, 0.0) - prev_map.get(aid, 0.0) for aid in all_ids],
+            dtype=np.float64,
+        )
+        shift_magnitude = float(math.sqrt(float(np.mean(np.square(diffs)))))
+
+    pivot_detected = bool(polarity_reversals) or (shift_magnitude >= float(pivot_threshold))
+    return MicroParallaxResult(
+        shift_magnitude=round(shift_magnitude, 6),
+        pivot_detected=pivot_detected,
+        polarity_reversals=polarity_reversals,
+        entered_axes=entered_axes,
+        exited_axes=exited_axes,
+        blind_spots=blind_spots,
     )
