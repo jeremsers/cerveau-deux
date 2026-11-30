@@ -823,7 +823,7 @@ def render_dashboard() -> None:
         st.subheader("📋 Kanban Exécutif Multi-Projets & Studio SOTA")
         st.caption("Gestion agile dynamique, pont presse-papier 1-clic avec Gemini Web App et file d'attente agent codeur.")
 
-        # Synchronisation idempotente des specs historiques tech specs/
+        # Synchronisation idempotente des specs historiques roadmap/etape_1/
         kanban_engine.sync_existing_tech_specs()
 
         projects = kanban_engine.db.get_projects()

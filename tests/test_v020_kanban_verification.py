@@ -2,7 +2,7 @@
 Suite de tests de validation pour la version v0.2.0-core.
 Vérifie la conformité intégrale du Module 7 : Kanban Exécutif & Pont Cloud SOTA :
 1. CRUD de projets dynamiques et génération d'identifiants séquentiels (TEST-001, TEST-002).
-2. Indexation idempotente des spécifications historiques de 'tech specs/' en tâches terminées (done).
+2. Indexation idempotente des spécifications historiques de 'roadmap/etape_1/' en tâches terminées (done).
 3. Cycle de vie complet : radar -> needs_spec -> Context-Pack SOTA -> attachement de spec -> ready_for_agent -> in_progress -> done.
 4. Commandes CLI d'orchestration pour l'agent codeur (--kanban-status, --next-task, --complete-task).
 """
@@ -109,7 +109,7 @@ def test_project_crud_and_id_generation():
 
 def test_sync_existing_tech_specs():
     """
-    Vérifie l'indexation automatique des fichiers historiques du dossier 'tech specs/'
+    Vérifie l'indexation automatique des fichiers historiques du dossier 'roadmap/etape_1/'
     dans la colonne 'done' du projet 'exocortex', ainsi que son idempotence stricte.
     """
     db = kanban_engine.db

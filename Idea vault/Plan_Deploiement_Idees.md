@@ -1,7 +1,7 @@
 # Plan de déploiement versionné — Mine d'idées Exocortex (`Idea vault/Ideas.md`)
 
 ## Contexte
-`Idea vault/Ideas.md` liste 4 piliers + un pipeline de logs sociaux : taxonomie fractale, extension « omnisciente », jumeau socratique, incubateur d'idées. Le code est en v0.5.7 (audit soldé, suite hermétique de 161 tests). Objectif : un plan de déploiement en lots versionnés, **une version mineure par pilier** (0.6 → 0.9), chaque lot livré comme les précédents : commit `X.Y.Z` sur `main`, `tech specs/X.Y.Z/changelog_X.Y.Z.md`, suite `tests/test_vXYZ_*.py` hermétique (fixture `exo_env`).
+`Idea vault/Ideas.md` liste 4 piliers + un pipeline de logs sociaux : taxonomie fractale, extension « omnisciente », jumeau socratique, incubateur d'idées. Le code est en v0.5.7 (audit soldé, suite hermétique de 161 tests). Objectif : un plan de déploiement en lots versionnés, **une version mineure par pilier** (0.6 → 0.9), chaque lot livré comme les précédents : commit `X.Y.Z` sur `main`, `roadmap/etape_1/X.Y.Z/changelog_X.Y.Z.md`, suite `tests/test_vXYZ_*.py` hermétique (fixture `exo_env`).
 
 Choix validés avec toi :
 - Numérotation : 0.6 taxonomie · 0.7 extension · 0.8 social + jumeau · 0.9 incubateur, patchs `.0/.1/.2…` dans chaque mineure.
@@ -102,4 +102,4 @@ Ce document est la feuille de route : aucun code n'est encore écrit. Chaque lot
 - `python -m pytest tests` hermétique, nouvelle suite `tests/test_vXYZ_*.py` par version (fixtures synthétiques : exports Discord/Messenger générés, pages HTML de test, LLM simulé).
 - Tests de contrat API ↔ `app.js` pour chaque nouvelle vue ; rendu dans Chrome headless sous CSP.
 - Extension : tests du récepteur (jeton, liste noire, tailles) + vérification manuelle de l'interrupteur dans Chrome.
-- Aucune écriture dans `Vault_Data/` réel pendant les tests ; changelog `tech specs/X.Y.Z/` et commit `X.Y.Z` à chaque lot.
+- Aucune écriture dans `Vault_Data/` réel pendant les tests ; changelog `roadmap/etape_1/X.Y.Z/` et commit `X.Y.Z` à chaque lot.

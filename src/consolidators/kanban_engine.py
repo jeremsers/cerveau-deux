@@ -137,11 +137,13 @@ class KanbanEngine:
 
     def sync_existing_tech_specs(self) -> int:
         """
-        Scanne récursivement le dossier 'tech specs/' et indexe tous les changelogs/specs
-        historiques comme tâches 'done' rattachées au projet 'exocortex'.
+        Scanne récursivement le dossier 'roadmap/etape_1/' (anciennement 'tech specs/') et indexe
+        tous les changelogs/specs historiques comme tâches 'done' rattachées au projet 'exocortex'.
         Méthode entièrement idempotente : ne crée aucun doublon si la spec est déjà indexée.
         """
-        tech_specs_root = _PROJECT_ROOT / "tech specs"
+        tech_specs_root = _PROJECT_ROOT / "roadmap" / "etape_1"
+        if not tech_specs_root.exists():
+            tech_specs_root = _PROJECT_ROOT / "roadmap"
         if not tech_specs_root.exists():
             return 0
 

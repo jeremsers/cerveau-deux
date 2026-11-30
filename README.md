@@ -66,7 +66,7 @@ cerveau-deux/
 │   └── utils/                       # markdown_io, episodic_journal, cognitive_metrics, privacy,
 │                                    #   local_auth, path_safety, atomic_io, lifecycle, scheduler
 ├── tests/                           # Suites de vérification hermétiques (v0.1.2 → v0.9.6)
-├── tech specs/                      # Spécifications et changelogs par version
+├── roadmap/                         # Spécifications, changelogs (etape_1/) et plan Étape 2 (etape_2/)
 └── Vault_Data/                      # Coffre Obsidian et données persistantes (hors Git)
     ├── 00_Meta/                     # Profil_Cognitif.md, Taxonomie_Tags.md, bootloader, registre du bruit,
     │                                #   Profil_Style.md, Lexique_Personnel.md, Axiomes.md, Rapports/

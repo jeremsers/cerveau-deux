@@ -194,7 +194,7 @@ def test_o1_beliefs_loaded_once_per_batch(exo_env, monkeypatch):
 
 def test_g1_docs_follow_the_code():
     readme = (_ROOT / "README.md").read_text(encoding="utf-8")
-    doc = (_ROOT / "tech specs" / "DOCUMENTATION_FONCTIONNELLE_ET_TECHNIQUE.md").read_text(encoding="utf-8")
+    doc = (_ROOT / "roadmap" / "etape_1" / "DOCUMENTATION_FONCTIONNELLE_ET_TECHNIQUE.md").read_text(encoding="utf-8")
     assert f"Version courante : **{__version__}**" in readme
     assert f"**Version actuelle :** v{__version__}" in doc
     from src.mcp.exocortex_mcp_server import MCP_TOOLS_SPEC
