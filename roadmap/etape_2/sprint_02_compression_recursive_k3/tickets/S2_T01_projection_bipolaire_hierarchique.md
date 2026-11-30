@@ -3,7 +3,7 @@ ticket_id: "S2_T01"
 sprint: "sprint_02_compression_recursive_k3"
 epic: "Projection Bipolaire Hiérarchique"
 title: "Projection bipolaire hiérarchique (bge-m3 CPU) et validation de polarité croisée"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "M"
 depends_on:
@@ -66,11 +66,11 @@ def assert_axis_cross_polarity(
 - **Herméticité tests :** aucune lecture/écriture dans `Vault_Data/` réel.
 
 ## 4. Critères d'Acceptation
-- [ ] Formule $s_k^{\text{brut}} = \text{clip}(\kappa \cdot (\cos(x, e_k^+) - \cos(x, e_k^-)), -1, +1)$ vérifiée à $10^{-6}$ près (vectorielle et scalaire).
-- [ ] `project_batch` vectorisé projette 1 000 vecteurs sur 20 axes en `< 5 ms` CPU.
-- [ ] Deux énoncés au lexique identique mais de polarités opposées obtiennent des scores de signes strictement opposés sur l'axe cible.
-- [ ] `domain_mask` exclut proprement les axes hors périmètre sans altérer les scores des axes retenus.
-- [ ] `assert_axis_cross_polarity` échoue explicitement sur un axe mal calibré ou inversé.
+- [x] Formule $s_k^{\text{brut}} = \text{clip}(\kappa \cdot (\cos(x, e_k^+) - \cos(x, e_k^-)), -1, +1)$ vérifiée à $10^{-6}$ près (vectorielle et scalaire).
+- [x] `project_batch` vectorisé projette 1 000 vecteurs sur 20 axes en `< 5 ms` CPU.
+- [x] Deux énoncés au lexique identique mais de polarités opposées obtiennent des scores de signes strictement opposés sur l'axe cible.
+- [x] `domain_mask` exclut proprement les axes hors périmètre sans altérer les scores des axes retenus.
+- [x] `assert_axis_cross_polarity` échoue explicitement sur un axe mal calibré ou inversé.
 
 ## 5. Critères de Sortie pour l'Audit
 - **Sonde 1 (Polarité croisée) :** précision de signe $\ge 90\%$ et séparation moyenne $\overline{s^+} - \overline{s^-} \ge 0.60$ sur `polarity_pairs.jsonl`.

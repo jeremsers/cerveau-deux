@@ -16,7 +16,7 @@ Implémenter le cœur mathématique CPU du Compilateur de Contexte Topologique (
 
 | ID | Ticket | Dépendances | Statut |
 | :--- | :--- | :--- | :---: |
-| `S2_T01` | [Projection bipolaire hiérarchique (`bge-m3` CPU)](tickets/S2_T01_projection_bipolaire_hierarchique.md) | `S1_T01`, `S1_T02` | `planned` |
+| `S2_T01` | [Projection bipolaire hiérarchique (`bge-m3` CPU)](tickets/S2_T01_projection_bipolaire_hierarchique.md) | `S1_T01`, `S1_T02` | `done` |
 | `S2_T02` | [Méta-axes $(\mu_Z, \sigma_Z^2)$, résolution $I_{\text{eff}}$ & dépliage conditionnel sous $K \le 3$](tickets/S2_T02_meta_axes_variance_depliage_k3.md) | `S2_T01` | `planned` |
 | `S2_T03` | [Mécanique de satiété, pondération contextuelle & sous-espace actif $S(T)$](tickets/S2_T03_satiete_sous_espace_actif.md) | `S2_T01`, `S2_T02` | `planned` |
 | `S2_T04` | [Intégrale duale, dissonance à chaud & portes de décision / zones de couture](tickets/S2_T04_integrale_duale_dissonance_coutures.md) | `S2_T02`, `S2_T03` | `planned` |

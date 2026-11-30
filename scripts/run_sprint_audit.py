@@ -306,32 +306,65 @@ def _run_sprint_1_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
 
 def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     """
-    Hook prêt à brancher pour le Sprint 2 (`sprint_02_compression_recursive_k3`) :
-    - Sonde 1 : Polarité croisée (précision >= 90 %, séparation moyenne >= 0.60)
-    - Sonde 2 : Plafond K <= 3 (0 violation) & réduction variance >= 25 %
-    - Latence Étages 1–5 CPU (p95 < 35 ms)
+    Sondes & benchmarks CPU Sprint 2 (`sprint_02_compression_recursive_k3`) :
+    - Sonde 1 : Polarité croisée (active dès S2_T01 : précision >= 90 %, séparation >= 0.60, 5 graines CRN)
+    - Sonde 2 : Plafond K <= 3 (0 violation) & réduction variance >= 25 % (à brancher en S2_T02–S2_T03)
+    - Latence Étages 1–5 CPU (p95 < 35 ms, à brancher en S2_T04)
     """
+    import numpy as np
+
+    from apps.exocortex.compiler import build_exocortex_stage1_projector, evaluate_polarity_dataset
+
+    s1_accs: List[float] = []
+    s1_seps: List[float] = []
+    s1_leaks = 0
+    pair_count = 0
+    for seed in CRN_SEEDS:
+        proj = build_exocortex_stage1_projector(kappa=3.0, seed=seed)
+        res = evaluate_polarity_dataset(proj, min_accuracy=0.90, min_separation=0.60)
+        s1_accs.append(float(res["accuracy"]))
+        s1_seps.append(float(res["mean_separation"]))
+        s1_leaks += int(res["privacy_leaks"])
+        pair_count = int(res["pair_count"])
+
+    min_acc = float(np.min(s1_accs))
+    min_sep = float(np.min(s1_seps))
+    s1_ok = (min_acc >= 0.90 and min_sep >= 0.60 and s1_leaks == 0 and pair_count >= 40)
+
     checks = [
         GateCheck(
-            name="Sonde 1 — Polarité croisée (hook Sprint 2)",
+            name=f"Sonde 1 — Polarité croisée ({pair_count} paires × 5 CRN)",
             target=">= 90% / sép >= 0.60",
-            measured="PENDING (Sprint 2 non encore implémenté)",
-            passed=False,
+            measured=f"min acc={min_acc:.1%} / min sép={min_sep:.2f} (fuites={s1_leaks})",
+            passed=s1_ok,
         ),
         GateCheck(
-            name="Sonde 2 — Plafond K <= 3 & entropie (hook Sprint 2)",
+            name="Sonde 2 — Plafond K <= 3 & entropie (hook S2_T02–S2_T03)",
             target="0 violation / -25% var",
-            measured="PENDING (Sprint 2 non encore implémenté)",
+            measured="PENDING (en attente S2_T02–S2_T03)",
             passed=False,
         ),
         GateCheck(
-            name="Latence CPU Étages 1–5 (hook Sprint 2)",
+            name="Latence CPU Étages 1–5 (hook S2_T04)",
             target="< 35 ms (p95)",
-            measured="PENDING (Sprint 2 non encore implémenté)",
+            measured="PENDING (en attente S2_T04)",
             passed=False,
         ),
     ]
-    return checks, {"status": "hook_ready_awaiting_sprint_2_implementation"}
+    details = {
+        "sonde_1": {
+            "pair_count": pair_count,
+            "crn_accuracies": s1_accs,
+            "crn_separations": s1_seps,
+            "min_accuracy": round(min_acc, 4),
+            "min_separation": round(min_sep, 4),
+            "privacy_leaks": s1_leaks,
+            "passed": s1_ok,
+        },
+        "sonde_2": {"status": "pending_S2_T02_S2_T03"},
+        "latency_stages_1_5": {"status": "pending_S2_T04"},
+    }
+    return checks, details
 
 
 SPRINT_SPECS: Dict[int, SprintAuditSpec] = {
