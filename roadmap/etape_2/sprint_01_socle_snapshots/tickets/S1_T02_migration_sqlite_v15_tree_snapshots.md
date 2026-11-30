@@ -3,7 +3,7 @@ ticket_id: "S1_T02"
 sprint: "sprint_01_socle_snapshots"
 epic: "Persistance Temporelle SQLite"
 title: "Migration SQLite v15 : snapshot_runs, tree_snapshots, cognitive_axes, seams_log et knowledge_edges"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "M"
 depends_on:
@@ -46,11 +46,11 @@ def insert_seam_event(self, seam: SeamEventRecord) -> str: ...
 - **Herméticité tests :** tous les tests de migration tournent sur des bases SQLite temporaires créées à la volée (copies synthétiques `v13` et `v14`), jamais sur `Vault_Data/_System_Buffer/telemetry.db`.
 
 ## 4. Critères d'Acceptation
-- [ ] Une base neuve s'initialise directement en `PRAGMA user_version = 15` avec les 29 tables.
-- [ ] Une base synthétique `v13` et une base `v14` migrent sans erreur vers `v15` en préservant 100 % des lignes préexistantes.
-- [ ] `pack_vector_f32` / `unpack_vector_f32` garantit une erreur de reconstruction `< 1e-6` et une taille compressée `<= 4,5 Ko` par vecteur `1024-float32`.
-- [ ] `get_typed_neighbors` supporte 1 et 2 sauts sur arêtes typées (`contredit`, `depend_de`, `prolonge`, `bloque`) avec protection anti-cycles.
-- [ ] Les contraintes `CHECK` / `UNIQUE` / `FOREIGN KEY` rejettent les `trigger_type`, `seam_type` et `edge_type` invalides.
+- [x] Une base neuve s'initialise directement en `PRAGMA user_version = 15` avec les 29 tables.
+- [x] Une base synthétique `v13` et une base `v14` migrent sans erreur vers `v15` en préservant 100 % des lignes préexistantes.
+- [x] `pack_vector_f32` / `unpack_vector_f32` garantit une erreur de reconstruction `< 1e-6` et une taille compressée `<= 4,5 Ko` par vecteur `1024-float32`.
+- [x] `get_typed_neighbors` supporte 1 et 2 sauts sur arêtes typées (`contredit`, `depend_de`, `prolonge`, `bloque`) avec protection anti-cycles.
+- [x] Les contraintes `CHECK` / `UNIQUE` / `FOREIGN KEY` rejettent les `trigger_type`, `seam_type` et `edge_type` invalides.
 
 ## 5. Critères de Sortie pour l'Audit
 - Mesure de la taille réelle d'une ligne `tree_snapshots` (objectif `< 500 Ko` pour 100 nœuds complets).

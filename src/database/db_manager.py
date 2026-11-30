@@ -816,6 +816,12 @@ class DBManager:
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_social_dedup ON social_raw_messages(dedup_key);")
             conn.execute("PRAGMA user_version = 14;")
 
+        if version < 15:
+            # Étape 2 (S1_T02) : tables topologiques et snapshots (source de vérité unique dans packages/memory_topology)
+            from packages.memory_topology.sqlite_graph import apply_migration_v15
+
+            apply_migration_v15(conn)
+
     # ==========================================================================
     # INSERTIONS PAR LOTS (BATCH OPERATIONS)
     # ==========================================================================
@@ -3567,4 +3573,45 @@ class DBManager:
                 params,
             )
             return [dict(r) for r in cur.fetchall()]
+
+    # ==========================================================================
+    # DÉLÉGATION TOPOLOGIQUE ÉTAPE 2 (SOURCE DE VÉRITÉ : packages/memory_topology)
+    # ==========================================================================
+
+    def upsert_knowledge_edge(
+        self,
+        source_id: str,
+        target_id: str,
+        edge_type: str,
+        weight: float = 1.0,
+        created_at: Optional[datetime] = None,
+    ) -> None:
+        from packages.memory_topology.sqlite_graph import upsert_knowledge_edge_conn
+
+        with self.get_connection() as conn:
+            upsert_knowledge_edge_conn(conn, source_id, target_id, edge_type, weight=weight, created_at=created_at)
+
+    def get_typed_neighbors(
+        self,
+        seed_ids: List[str],
+        max_hops: int = 2,
+        edge_types: Optional[List[str]] = None,
+        exclude_ids: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        from packages.memory_topology.sqlite_graph import get_typed_neighbors_conn
+
+        with self.get_ro_connection() as conn:
+            return get_typed_neighbors_conn(
+                conn,
+                seed_ids=seed_ids,
+                max_hops=max_hops,
+                edge_types=edge_types,
+                exclude_ids=exclude_ids,
+            )
+
+    def insert_seam_event(self, seam: Any) -> str:
+        from packages.memory_topology.sqlite_graph import insert_seam_event_conn
+
+        with self.get_connection() as conn:
+            return insert_seam_event_conn(conn, seam)
 
