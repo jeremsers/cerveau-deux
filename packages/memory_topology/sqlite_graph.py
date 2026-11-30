@@ -187,7 +187,9 @@ def unpack_vector_f32(blob: bytes, expected_dim: int = BGE_M3_DIM) -> np.ndarray
 
 def _format_ts(ts: Optional[datetime]) -> str:
     dt = ts or datetime.now(timezone.utc)
-    return dt.isoformat(timespec="seconds")
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _branch_excluded(branch: Optional[str], exclude_set: Set[str]) -> bool:

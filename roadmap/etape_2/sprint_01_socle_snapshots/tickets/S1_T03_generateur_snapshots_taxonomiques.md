@@ -3,7 +3,7 @@ ticket_id: "S1_T03"
 sprint: "sprint_01_socle_snapshots"
 epic: "Générateur de Snapshots Taxonomiques"
 title: "Générateur de snapshots taxonomiques (t1 -> t2) et hooks de capture incrémentale"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "L"
 depends_on:
@@ -68,11 +68,11 @@ class SnapshotManager:
 - **Budget performance :** génération complète d'une base type (500 fiches + 34 sous-domaines + 16 macro-topics) en **`< 2,0 s` sur CPU**, poids SQLite **`< 500 Ko`** par snapshot.
 
 ## 4. Critères d'Acceptation
-- [ ] `create_snapshot` calcule correctement les centroïdes normalisés L2 par `macro_topic` (niveau 1) et `macro_topic/sub_topic` (niveau 2), ainsi que `cohesion_score` (cosinus moyen des membres vs centroïde).
-- [ ] Une branche sans vecteurs ou vide est gérée proprement sans division par zéro ni exception bloquante.
-- [ ] `select_reference_snapshot` sélectionne le snapshot le plus proche de `J - lookback_days` (ex. $J-30$ ou $J-90$) et renvoie `None` s'il n'existe qu'un seul snapshot.
-- [ ] Deux créations consécutives sur données inchangées produisent des centroïdes identiques (écart cosinus `< 1e-6`).
-- [ ] Benchmark unitaire vérifiant latence `< 2 s` et taille `< 500 Ko` sur un jeu synthétique de 500 documents / 50 branches.
+- [x] `create_snapshot` calcule correctement les centroïdes normalisés L2 par `macro_topic` (niveau 1) et `macro_topic/sub_topic` (niveau 2), ainsi que `cohesion_score` (cosinus moyen des membres vs centroïde).
+- [x] Une branche sans vecteurs ou vide est gérée proprement sans division par zéro ni exception bloquante.
+- [x] `select_reference_snapshot` sélectionne le snapshot le plus proche de `J - lookback_days` (ex. $J-30$ ou $J-90$) et renvoie `None` s'il n'existe qu'un seul snapshot.
+- [x] Deux créations consécutives sur données inchangées produisent des centroïdes identiques (écart cosinus `< 1e-6`).
+- [x] Benchmark unitaire vérifiant latence `< 2 s` et taille `< 500 Ko` sur un jeu synthétique de 500 documents / 50 branches.
 
 ## 5. Critères de Sortie pour l'Audit
 - Remplir les mesures de latence, empreinte disque et stabilité déterministe dans `sprint_01_socle_snapshots/audit/RESULTS_TEMPLATE.md`.

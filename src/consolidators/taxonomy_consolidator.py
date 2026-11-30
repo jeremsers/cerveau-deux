@@ -278,7 +278,13 @@ def _last_consolidation() -> Optional[date]:
         return None
 
 
-def maintain_taxonomy(db: DBManager, use_embeddings: bool = True, today: Optional[date] = None, force: bool = False) -> Dict[str, Any]:
+def maintain_taxonomy(
+    db: DBManager,
+    use_embeddings: bool = True,
+    today: Optional[date] = None,
+    force: bool = False,
+    capture_snapshot: bool = True,
+) -> Dict[str, Any]:
     """
     Passe nocturne : consolidation tous les TAXONOMY_CONSOLIDATION_INTERVAL_DAYS jours (ou si
     `force`), puis réécriture du document de taxonomie à deux niveaux (chaque nuit, CPU).
@@ -291,6 +297,20 @@ def maintain_taxonomy(db: DBManager, use_embeddings: bool = True, today: Optiona
         result["entities_merged"] = consolidate_entities(db)
         result["consolidated"] = True
         _state_path().write_text(json.dumps({"last_consolidation": today.isoformat()}), encoding="utf-8")
+        if capture_snapshot:
+            try:
+                from apps.exocortex.storage import LanceDBAdapter, SnapshotManager
+
+                snap_dt = datetime.combine(today, datetime.min.time())
+                adapter = LanceDBAdapter(store_dir=settings.LANCEDB_DIR)
+                snap = SnapshotManager(db=db, vector_adapter=adapter).create_snapshot(
+                    trigger_type="consolidation",
+                    now=snap_dt,
+                    notes="Auto-snapshot post-consolidation taxonomique",
+                )
+                result["snapshot_id"] = snap.snapshot_id
+            except Exception as snap_exc:
+                logger.warning("Capture snapshot post-consolidation ignorée (non bloquant) : %s", snap_exc)
     write_taxonomy_document(db)
     return result
 

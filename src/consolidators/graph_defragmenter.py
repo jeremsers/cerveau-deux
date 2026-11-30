@@ -558,6 +558,20 @@ class GraphDefragmenter:
 
             llm_client.unload_model(settings.MODEL_EMBEDDING)
 
+        # Capture non bloquante du snapshot taxonomique hebdomadaire (Étape 2, S1_T03, 0 Mo VRAM)
+        snapshot_id = None
+        try:
+            from apps.exocortex.storage import LanceDBAdapter, SnapshotManager
+
+            adapter = LanceDBAdapter(table=getattr(self.vector_store, "_table", None))
+            snap = SnapshotManager(db=self.db, vector_adapter=adapter).create_snapshot(
+                trigger_type="weekly",
+                notes="Auto-snapshot post-defragmentation",
+            )
+            snapshot_id = snap.snapshot_id
+        except Exception as snap_exc:
+            logger.warning("Capture snapshot post-défragmentation ignorée (non bloquant) : %s", snap_exc)
+
         logger.info(
             "=== FIN CYCLE DE SOMMEIL PROFOND : %d fusion(s), %d contradiction(s) annotée(s) ===",
             merges_done,
@@ -567,5 +581,6 @@ class GraphDefragmenter:
             "candidates_found": len(candidates),
             "merges_done": merges_done,
             "contradictions_done": contradictions_done,
+            "snapshot_id": snapshot_id,
         }
 
