@@ -3,7 +3,7 @@ ticket_id: "S1_T01"
 sprint: "sprint_01_socle_snapshots"
 epic: "Socle CPU & Contrats Partagés"
 title: "Préparation socle CPU (0 Mo VRAM) & contrats Pydantic partagés"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "M"
 depends_on: []
@@ -92,11 +92,11 @@ def verify_import_boundaries(repo_root: Path) -> List[str]: ...
 - **Frontières Monorepo :** `packages/schemas` n'a aucune dépendance vers `apps/*` ni vers `src/`.
 
 ## 4. Critères d'Acceptation
-- [ ] Tous les modèles Pydantic v2 valident les bornes (`len(active_axes) <= 3`, `budget_k ∈ {1, 2, 3}`, `short_label` sans guillemets littéraux) et supportent l'aller-retour JSON exact.
-- [ ] `DeterministicMockBridge` produit des vecteurs `float32` (1024 dims, norme L2 = `1.0 ± 1e-5`) strictement reproductibles à graine fixe.
-- [ ] `OnnxBgeM3Bridge` charge le modèle sur CPU seul sans allocation VRAM et échoue proprement avec un message explicite si le fichier ONNX local est absent.
-- [ ] `scripts/check_boundaries.py` rejette tout import `packages/* → apps/*` ou croisé entre verticales.
-- [ ] Suite unitaire dédiée verte en `< 3 s` CPU sans modifier `Vault_Data/`.
+- [x] Tous les modèles Pydantic v2 valident les bornes (`len(active_axes) <= 3`, `budget_k ∈ {1, 2, 3}`, `short_label` sans guillemets littéraux) et supportent l'aller-retour JSON exact.
+- [x] `DeterministicMockBridge` produit des vecteurs `float32` (1024 dims, norme L2 = `1.0 ± 1e-5`) strictement reproductibles à graine fixe.
+- [x] `OnnxBgeM3Bridge` charge le modèle sur CPU seul sans allocation VRAM et échoue proprement avec un message explicite si le fichier ONNX local est absent.
+- [x] `scripts/check_boundaries.py` rejette tout import `packages/* → apps/*` ou croisé entre verticales.
+- [x] Suite unitaire dédiée verte en `< 3 s` CPU sans modifier `Vault_Data/`.
 
 ## 5. Critères de Sortie pour l'Audit
 - Preuve de `0 Mo VRAM` consignée dans `sprint_01_socle_snapshots/audit/RESULTS_TEMPLATE.md`.

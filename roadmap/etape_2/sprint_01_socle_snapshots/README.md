@@ -15,7 +15,7 @@ Poser les fondations isolées de l'Étape 2 sans perturber la production `v0.9.6
 
 | ID | Ticket | Dépendances | Statut |
 | :--- | :--- | :--- | :---: |
-| `S1_T01` | [Socle CPU (`0 Mo VRAM`) & contrats partagés](tickets/S1_T01_socle_cpu_contrats_partages.md) | — | `planned` |
+| `S1_T01` | [Socle CPU (`0 Mo VRAM`) & contrats partagés](tickets/S1_T01_socle_cpu_contrats_partages.md) | — | `done` |
 | `S1_T02` | [Migration SQLite v15 (`tree_snapshots`, `cognitive_axes`, `seams_log`, `knowledge_edges`)](tickets/S1_T02_migration_sqlite_v15_tree_snapshots.md) | `S1_T01` | `planned` |
 | `S1_T03` | [Générateur de snapshots taxonomiques ($t_1 \to t_2$) & hooks de capture](tickets/S1_T03_generateur_snapshots_taxonomiques.md) | `S1_T01`, `S1_T02` | `planned` |
 
