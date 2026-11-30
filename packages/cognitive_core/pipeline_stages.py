@@ -21,7 +21,11 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from packages.memory_topology.embedding_bridge import l2_normalize
-from packages.schemas.contracts import AxisProjectionState, CompilerHyperparams
+from packages.schemas.contracts import (
+    AxisProjectionState,
+    CompilerHyperparams,
+    SeamQualification,
+)
 
 # Seuils d'allocation de régime K in {1, 2, 3} à partir de I_eff in [0, 1]
 REGIME_K2_THRESHOLD = 0.35
@@ -421,3 +425,100 @@ def select_active_subspace(
 
     scored.sort()
     return [axis_id for _, axis_id in scored[:cap]]
+
+
+# ==============================================================================
+# S2_T04 — INTÉGRALE DUALE, DISSONANCE À CHAUD & PORTES DE DÉCISION / COUTURES
+# ==============================================================================
+
+class DualIntegralResult(BaseModel):
+    """Résultat des Étages 4 & 5 sur un axe actif (intégrale duale, dissonance et couture)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    axis_id: str
+    j_global: float = Field(..., ge=-1.0, le=1.0)
+    j_active: float = Field(..., ge=-1.0, le=1.0)
+    j_total: float = Field(..., ge=-1.0, le=1.0)
+    lambda_eff: float = Field(..., ge=0.0, le=1.0)
+    hot_dissonance: bool
+    dissonance_magnitude: float = Field(..., ge=0.0)
+    theta_eff: float
+    delta_theta: float
+    is_seam: bool
+    seam_qualification: SeamQualification
+    triggering_belief_ids: List[str] = Field(default_factory=list)
+
+
+def evaluate_dual_integral_and_gate(
+    axis_id: str,
+    j_global: float,
+    j_active: float,
+    internal_variance: float,
+    belief_anchor_strength: float,
+    decision_stakes: float,
+    params: Optional[CompilerHyperparams] = None,
+    lambda_eff: float = 0.5,
+    base_theta: float = 0.0,
+    triggering_belief_ids: Optional[Sequence[str]] = None,
+    blind_spot_threshold: float = 0.10,
+    anchor_min_strength: float = 0.20,
+) -> DualIntegralResult:
+    """
+    Évalue les Étages 4 & 5 du Compilateur de Contexte Topologique sur un axe actif :
+      1. Intégrale duale : `J_total = (1 - lambda_eff) * J_global + lambda_eff * J_active`
+      2. Dissonance à chaud : opposition de signe franche (`sign(J_global) != sign(J_active)`)
+         avec `|J_active - J_global| >= hot_dissonance_delta` face à une croyance ancrée
+         (`belief_anchor_strength >= anchor_min_strength`). Ne lisse JAMAIS une opposition en `stable`.
+      3. Porte de décision : `theta_eff = base_theta + 0.30 * (decision_stakes - 0.5)` ;
+         `delta_theta = J_total - theta_eff` ; couture si `|delta_theta| <= seam_margin_threshold`.
+      4. Qualification en 4 statuts distincts : `hot_dissonance`, `blind_spot`,
+         `dialectic_tension`, `stable`.
+    """
+    hp = params or CompilerHyperparams()
+
+    jg = float(np.clip(j_global, -1.0, 1.0))
+    ja = float(np.clip(j_active, -1.0, 1.0))
+    lam = float(np.clip(lambda_eff, 0.0, 1.0))
+    var_i = max(0.0, float(internal_variance))
+    anchor = float(np.clip(belief_anchor_strength, 0.0, 1.0))
+    stakes = float(np.clip(decision_stakes, 0.0, 1.0))
+
+    j_total = float(np.clip((1.0 - lam) * jg + lam * ja, -1.0, 1.0))
+
+    opposite_signs = (jg > 1e-6 and ja < -1e-6) or (jg < -1e-6 and ja > 1e-6)
+    dissonance_mag = abs(ja - jg)
+    hot_dissonance = bool(
+        opposite_signs
+        and dissonance_mag >= float(hp.hot_dissonance_delta)
+        and anchor >= float(anchor_min_strength)
+    )
+
+    # L'enjeu de la décision déplace le seuil effectif theta_eff
+    theta_eff = float(base_theta) + 0.30 * (stakes - 0.5)
+    delta_theta = j_total - theta_eff
+    is_seam = bool(abs(delta_theta) <= float(hp.seam_margin_threshold))
+
+    if hot_dissonance:
+        qualification: SeamQualification = "hot_dissonance"
+    elif abs(jg) >= 0.45 and abs(ja) <= float(blind_spot_threshold):
+        qualification = "blind_spot"
+    elif var_i > float(hp.unfold_variance_threshold) or is_seam:
+        qualification = "dialectic_tension"
+    else:
+        qualification = "stable"
+
+    return DualIntegralResult(
+        axis_id=str(axis_id),
+        j_global=round(jg, 6),
+        j_active=round(ja, 6),
+        j_total=round(j_total, 6),
+        lambda_eff=round(lam, 6),
+        hot_dissonance=hot_dissonance,
+        dissonance_magnitude=round(dissonance_mag, 6),
+        theta_eff=round(theta_eff, 6),
+        delta_theta=round(delta_theta, 6),
+        is_seam=is_seam,
+        seam_qualification=qualification,
+        triggering_belief_ids=list(triggering_belief_ids or ()),
+    )

@@ -3,7 +3,7 @@ ticket_id: "S2_T04"
 sprint: "sprint_02_compression_recursive_k3"
 epic: "Intégrale Duale, Dissonance & Coutures"
 title: "Intégrale duale J_total, dissonance à chaud et portes de décision / zones de couture"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "M"
 depends_on:
@@ -61,11 +61,11 @@ def evaluate_dual_integral_and_gate(
 - **Herméticité tests :** aucune interaction disque avec `Vault_Data/` réel.
 
 ## 4. Critères d'Acceptation
-- [ ] Vérification exacte de $J_{\text{total}} = (1 - \lambda_{\text{eff}}) J_{\text{global}} + \lambda_{\text{eff}} J_{\text{active}}$ sur les cas limites ($\lambda_{\text{eff}} \in \{0, 0.5, 1\}$).
-- [ ] Détection de `hot_dissonance = True` uniquement quand $\text{sign}(J_{\text{global}}) \neq \text{sign}(J_{\text{active}})$ et $|J_{\text{active}} - J_{\text{global}}| \ge \text{hot\_dissonance\_delta}$.
-- [ ] Détection de `is_seam = True` lorsque $|\Delta\theta| \le \text{seam\_margin\_threshold}$, avec sensibilité explicite au paramètre `decision_stakes`.
-- [ ] Qualification distincte et testable des 4 statuts : `stable`, `dialectic_tension`, `hot_dissonance`, `blind_spot`.
-- [ ] Enregistrement optionnel dans `seams_log` (table v15) sans bloquer le chemin lecture-seule.
+- [x] Vérification exacte de $J_{\text{total}} = (1 - \lambda_{\text{eff}}) J_{\text{global}} + \lambda_{\text{eff}} J_{\text{active}}$ sur les cas limites ($\lambda_{\text{eff}} \in \{0, 0.5, 1\}$).
+- [x] Détection de `hot_dissonance = True` uniquement quand $\text{sign}(J_{\text{global}}) \neq \text{sign}(J_{\text{active}})$ et $|J_{\text{active}} - J_{\text{global}}| \ge \text{hot\_dissonance\_delta}$.
+- [x] Détection de `is_seam = True` lorsque $|\Delta\theta| \le \text{seam\_margin\_threshold}$, avec sensibilité explicite au paramètre `decision_stakes`.
+- [x] Qualification distincte et testable des 4 statuts : `stable`, `dialectic_tension`, `hot_dissonance`, `blind_spot`.
+- [x] Enregistrement optionnel dans `seams_log` (table v15) sans bloquer le chemin lecture-seule.
 
 ## 5. Critères de Sortie pour l'Audit
 - Balayage OFAT sur `hot_dissonance_delta ∈ [0.20, 0.65]` et `seam_margin_threshold ∈ [0.05, 0.35]`.

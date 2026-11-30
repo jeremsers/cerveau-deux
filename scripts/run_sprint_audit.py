@@ -317,6 +317,7 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
         build_exocortex_stage1_projector,
         evaluate_polarity_dataset,
         evaluate_sonde_2_budget_k3,
+        run_sprint2_calibration_and_latency,
     )
 
     s1_accs: List[float] = []
@@ -350,6 +351,13 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     min_var_red = float(np.min(s2_var_reds))
     s2_ok = (s2_violations == 0 and min_var_red >= 0.25 and s2_sym_ok and s2_sat_ok)
 
+    cal = run_sprint2_calibration_and_latency(seeds=CRN_SEEDS)
+    hot_recall = float(cal["hot_dissonance_recall"])
+    p50_ms = float(cal["latency_p50_ms"])
+    p95_ms = float(cal["latency_p95_ms"])
+    best_2d = cal["best_2d_point"]
+    ofat_non_flat = bool(cal["ofat_kappa_non_flat"])
+
     checks = [
         GateCheck(
             name=f"Sonde 1 — Polarité croisée ({pair_count} paires × 5 CRN)",
@@ -364,10 +372,26 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=s2_ok,
         ),
         GateCheck(
-            name="Latence CPU Étages 1–5 (hook S2_T04)",
+            name="Détection `hot_dissonance` (oppositions franches)",
+            target="Rappel >= 90%",
+            measured=f"rappel={hot_recall:.1%}",
+            passed=(hot_recall >= 0.90),
+        ),
+        GateCheck(
+            name="Latence CPU Étages 1–5 (200 compilations, p95)",
             target="< 35 ms (p95)",
-            measured="PENDING (en attente S2_T04)",
-            passed=False,
+            measured=f"p50={p50_ms:.2f} ms / p95={p95_ms:.2f} ms",
+            passed=(p95_ms < 35.0),
+        ),
+        GateCheck(
+            name="Calibration OFAT (6 params) & Grille 2D `kappa × seam`",
+            target="Plateau non plat & Pareto >= 0.85",
+            measured=(
+                f"non_plat={ofat_non_flat} / opt=(kappa={best_2d['kappa']}, "
+                f"seam={best_2d['seam_margin_threshold']}, F1={best_2d['seam_f1']:.2f}, "
+                f"Pareto={best_2d['pareto_score']:.2f})"
+            ),
+            passed=(ofat_non_flat and float(best_2d["pareto_score"]) >= 0.85),
         ),
     ]
     details = {
@@ -389,7 +413,18 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "satiety_first_emergence_turn": s2_emergence_turn,
             "passed": s2_ok,
         },
-        "latency_stages_1_5": {"status": "pending_S2_T04"},
+        "hot_dissonance_recall": hot_recall,
+        "latency_stages_1_5_ms": {"p50": p50_ms, "p95": p95_ms},
+        "calibration": {
+            "ofat_kappa_non_flat": ofat_non_flat,
+            "best_2d_kappa_seam": best_2d,
+            "ofat_kappa_curve": cal["ofat"]["kappa"],
+            "ofat_seam_curve": cal["ofat"]["seam_margin_threshold"],
+            "ofat_unfold_curve": cal["ofat"]["unfold_variance_threshold"],
+            "ofat_satiety_impulse": cal["ofat"]["satiety_impulse"],
+            "ofat_satiety_decay": cal["ofat"]["satiety_decay"],
+            "ofat_hot_dissonance": cal["ofat"]["hot_dissonance_delta"],
+        },
     }
     return checks, details
 
