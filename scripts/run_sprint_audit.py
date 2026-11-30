@@ -326,6 +326,8 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     s2_violations = 0
     s2_var_reds: List[float] = []
     s2_sym_ok = True
+    s2_sat_ok = True
+    s2_emergence_turn: Optional[int] = None
     for seed in CRN_SEEDS:
         proj = build_exocortex_stage1_projector(kappa=3.0, seed=seed)
         res = evaluate_polarity_dataset(proj, min_accuracy=0.90, min_separation=0.60)
@@ -338,13 +340,15 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
         s2_violations += int(s2["k_violations"])
         s2_var_reds.append(float(s2["mean_variance_reduction"]))
         s2_sym_ok = s2_sym_ok and bool(s2["symmetric_unfolded_ok"]) and bool(s2["neutral_folded_ok"])
+        s2_sat_ok = s2_sat_ok and bool(s2["satiety_rotation_ok"])
+        s2_emergence_turn = s2["satiety_first_emergence_turn"]
 
     min_acc = float(np.min(s1_accs))
     min_sep = float(np.min(s1_seps))
     s1_ok = (min_acc >= 0.90 and min_sep >= 0.60 and s1_leaks == 0 and pair_count >= 40)
 
     min_var_red = float(np.min(s2_var_reds))
-    s2_ok = (s2_violations == 0 and min_var_red >= 0.25 and s2_sym_ok)
+    s2_ok = (s2_violations == 0 and min_var_red >= 0.25 and s2_sym_ok and s2_sat_ok)
 
     checks = [
         GateCheck(
@@ -354,9 +358,9 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=s1_ok,
         ),
         GateCheck(
-            name="Sonde 2 — Plafond K <= 3 & entropie (5 CRN)",
-            target="0 violation / -25% var",
-            measured=f"violations={s2_violations} / min réd. var={min_var_red:.1%}",
+            name="Sonde 2 — Plafond K <= 3, entropie & satiété (5 CRN)",
+            target="0 viol. / -25% var / rot. T2-T4",
+            measured=f"viol={s2_violations} / réd.var={min_var_red:.1%} / émergence=T{s2_emergence_turn}",
             passed=s2_ok,
         ),
         GateCheck(
@@ -381,6 +385,8 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "crn_variance_reductions": s2_var_reds,
             "min_variance_reduction": round(min_var_red, 4),
             "symmetric_non_smoothing_ok": s2_sym_ok,
+            "satiety_rotation_ok": s2_sat_ok,
+            "satiety_first_emergence_turn": s2_emergence_turn,
             "passed": s2_ok,
         },
         "latency_stages_1_5": {"status": "pending_S2_T04"},

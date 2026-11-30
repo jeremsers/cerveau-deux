@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
+from apps.exocortex.compiler.stage2_weighting import simulate_satiety_rotation
 from packages.cognitive_core.bipolar_projection import BipolarProjector
 from packages.cognitive_core.pipeline_stages import (
     CognitiveLoadSignals,
@@ -217,11 +218,34 @@ def evaluate_sonde_2_budget_k3(
     neutral_folded_ok = bool(not by_id["meta_neutral"].unfolded and abs(neu_var) < 1e-6)
 
     mean_var_reduction = round(float(np.mean(variance_reductions)) if variance_reductions else 0.0, 4)
+
+    # 3. Simulation déterministe de satiété sur 10 tours identiques (émergence axe adjacent en 2–3 tours)
+    sat_sim = simulate_satiety_rotation(
+        raw_salience={
+            "meta_controle_emergence": 0.85,
+            "meta_sobriete_complexite": 0.65,
+            "meta_cristallisation_exploration": 0.50,
+            "meta_extra_blind_spot": 0.45,
+        },
+        turns=10,
+        regime_k=1,
+        params=hp,
+        working_memory_lambda=0.5,
+    )
+    k_violations += int(sat_sim["k_violations"])
+    satiety_rotation_ok = bool(
+        sat_sim["satiety_bounds_ok"]
+        and sat_sim["first_emergence_turn"] is not None
+        and 2 <= int(sat_sim["first_emergence_turn"]) <= 4
+        and len(sat_sim["unique_axes_covered"]) >= 2
+    )
+
     passed = (
         k_violations == 0
         and mean_var_reduction >= 0.25
         and symmetric_unfolded_ok
         and neutral_folded_ok
+        and satiety_rotation_ok
     )
     return {
         "probe_id": "S2_budget_k3",
@@ -229,5 +253,8 @@ def evaluate_sonde_2_budget_k3(
         "mean_variance_reduction": mean_var_reduction,
         "symmetric_unfolded_ok": symmetric_unfolded_ok,
         "neutral_folded_ok": neutral_folded_ok,
+        "satiety_rotation_ok": satiety_rotation_ok,
+        "satiety_first_emergence_turn": sat_sim["first_emergence_turn"],
+        "satiety_unique_axes_covered": len(sat_sim["unique_axes_covered"]),
         "passed": passed,
     }

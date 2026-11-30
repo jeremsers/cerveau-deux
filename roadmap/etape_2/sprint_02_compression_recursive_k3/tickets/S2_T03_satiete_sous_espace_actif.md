@@ -3,7 +3,7 @@ ticket_id: "S2_T03"
 sprint: "sprint_02_compression_recursive_k3"
 epic: "Satiété & Sous-Espace Actif S(T)"
 title: "Mécanique de satiété, pondération contextuelle des croyances et sous-espace actif S(T)"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "M"
 depends_on:
@@ -62,10 +62,10 @@ def select_active_subspace(
 - **Herméticité tests :** aucune écriture dans `Vault_Data/` ; horloge injectable pour le calcul de $(T - t_i)$.
 
 ## 4. Critères d'Acceptation
-- [ ] Une croyance ancienne mais fréquemment réactivée ($\text{freq}(b_i)$ élevé) conserve un poids plancher significatif malgré $e^{-\lambda(T - t_i)}$.
-- [ ] Sur une simulation déterministe de 10 tours identiques, un axe saturé perd en priorité effective après `2–3` tours et fait émerger un axe adjacent dans $S(T)$ sans jamais dépasser $K \le 3$.
-- [ ] Après `N` tours sans mobilisation, la satiété d'un axe décroît exponentiellement selon `satiety_decay` vers `0.0`.
-- [ ] Le sous-espace $S(T)$ retourné est strictement déterministe (ordre de départage stable en cas d'égalité de score).
+- [x] Une croyance ancienne mais fréquemment réactivée ($\text{freq}(b_i)$ élevé) conserve un poids plancher significatif malgré $e^{-\lambda(T - t_i)}$.
+- [x] Sur une simulation déterministe de 10 tours identiques, un axe saturé perd en priorité effective après `2–3` tours et fait émerger un axe adjacent dans $S(T)$ sans jamais dépasser $K \le 3$.
+- [x] Après `N` tours sans mobilisation, la satiété d'un axe décroît exponentiellement selon `satiety_decay` vers `0.0`.
+- [x] Le sous-espace $S(T)$ retourné est strictement déterministe (ordre de départage stable en cas d'égalité de score).
 
 ## 5. Critères de Sortie pour l'Audit
 - Contribution validée à la **Sonde 2** (rotation d'angles et couverture d'angles morts sous satiété).

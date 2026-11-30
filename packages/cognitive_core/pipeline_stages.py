@@ -18,8 +18,9 @@ import math
 from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from packages.memory_topology.embedding_bridge import l2_normalize
 from packages.schemas.contracts import AxisProjectionState, CompilerHyperparams
 
 # Seuils d'allocation de régime K in {1, 2, 3} à partir de I_eff in [0, 1]
@@ -263,3 +264,160 @@ def compute_unfolding_variance_reduction(selected_axes: Sequence[AxisProjectionS
     if not reductions:
         return 0.0
     return round(float(np.mean(reductions)), 6)
+
+
+# ==============================================================================
+# S2_T03 — PONDÉRATION CONTEXTUELLE, SATIÉTÉ & SOUS-ESPACE ACTIF S(T)
+# ==============================================================================
+
+class SatietyState(BaseModel):
+    """État persistant de satiété par axe et par nœud (valeurs strictement dans [0.0, 1.0])."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    axis_satiety: Dict[str, float] = Field(default_factory=dict)
+    node_satiety: Dict[str, float] = Field(default_factory=dict)
+    turn_index: int = Field(default=0, ge=0)
+
+    @field_validator("axis_satiety", "node_satiety")
+    @classmethod
+    def _validate_satiety_bounds(cls, mapping: Dict[str, float]) -> Dict[str, float]:
+        cleaned: Dict[str, float] = {}
+        for k, v in mapping.items():
+            val = float(v)
+            if not math.isfinite(val) or val < 0.0 or val > 1.0:
+                raise ValueError(
+                    f"La satiété pour '{k}' doit rester dans [0.0, 1.0] (reçu {val})."
+                )
+            cleaned[str(k)] = val
+        return cleaned
+
+
+def weight_beliefs_contextual(
+    query_vec: np.ndarray,
+    belief_vecs: np.ndarray,
+    ages_days: np.ndarray,
+    frequencies: np.ndarray,
+    params: Optional[CompilerHyperparams] = None,
+    noise_floor: float = 0.05,
+) -> np.ndarray:
+    """
+    Calcule le poids dynamique `w_i(T)` de chaque croyance selon :
+        w_i(T) = alpha * max(0, cos(v_bi, v_S(T))) + beta * exp(-lambda * age_i) + gamma * freq_i
+
+    Invariants :
+    - `ages_days >= 0` validé explicitement.
+    - Toute croyance dont le poids tombe sous `noise_floor` (0.05 par défaut) est mise à `0.0`.
+    - Pur CPU (`0 Mo VRAM`), retourne `float32` de forme `(N,)`.
+    """
+    hp = params or CompilerHyperparams()
+
+    b_arr = np.asarray(belief_vecs, dtype=np.float32)
+    if b_arr.ndim != 2:
+        raise ValueError(f"belief_vecs doit être une matrice 2D (N, dim), reçu ndim={b_arr.ndim}.")
+    n = b_arr.shape[0]
+    if n == 0:
+        return np.zeros((0,), dtype=np.float32)
+
+    q_arr = np.asarray(query_vec, dtype=np.float32)
+    if q_arr.ndim != 1 or q_arr.shape[0] != b_arr.shape[1]:
+        raise ValueError(
+            f"query_vec doit être de forme ({b_arr.shape[1]},), reçu shape={q_arr.shape}."
+        )
+
+    ages = np.asarray(ages_days, dtype=np.float64)
+    freqs = np.asarray(frequencies, dtype=np.float64)
+    if ages.shape != (n,) or freqs.shape != (n,):
+        raise ValueError(f"ages_days et frequencies doivent être de forme ({n},).")
+    if np.any(ages < 0.0) or not np.all(np.isfinite(ages)):
+        raise ValueError("ages_days doit contenir uniquement des valeurs finies >= 0.")
+    if np.any(freqs < 0.0) or not np.all(np.isfinite(freqs)):
+        raise ValueError("frequencies doit contenir uniquement des valeurs finies >= 0.")
+
+    q_norm = l2_normalize(q_arr)
+    b_norm = l2_normalize(b_arr)
+
+    cos_sim = np.clip((b_norm @ q_norm).astype(np.float64), 0.0, 1.0)
+    time_decay = np.exp(-float(hp.time_decay_lambda) * ages)
+    freq_norm = np.clip(freqs, 0.0, 1.0)
+
+    weights = (
+        float(hp.weight_alpha) * cos_sim
+        + float(hp.weight_beta) * time_decay
+        + float(hp.weight_gamma) * freq_norm
+    )
+    weights = np.where(weights < float(noise_floor), 0.0, weights)
+    return weights.astype(np.float32, copy=False)
+
+
+def update_satiety_state(
+    state: SatietyState,
+    activated_axis_ids: Sequence[str],
+    activated_node_ids: Sequence[str],
+    params: Optional[CompilerHyperparams] = None,
+) -> SatietyState:
+    """
+    Met à jour l'état de satiété pour le tour suivant :
+      1. Décroissance exponentielle `* satiety_decay` sur tous les axes et nœuds existants.
+      2. Ajout de `+ satiety_impulse` sur les axes/nœuds mobilisés à ce tour.
+      3. Bornage strict dans `[0.0, 1.0]` et incrémentation de `turn_index`.
+    """
+    hp = params or CompilerHyperparams()
+    decay = float(hp.satiety_decay)
+    impulse = float(hp.satiety_impulse)
+
+    new_axes: Dict[str, float] = {}
+    for aid, val in state.axis_satiety.items():
+        decayed = round(max(0.0, min(1.0, val * decay)), 6)
+        if decayed >= 1e-6:
+            new_axes[aid] = decayed
+    for aid in dict.fromkeys(activated_axis_ids):
+        if not aid:
+            continue
+        new_axes[aid] = round(max(0.0, min(1.0, new_axes.get(aid, 0.0) + impulse)), 6)
+
+    new_nodes: Dict[str, float] = {}
+    for nid, val in state.node_satiety.items():
+        decayed = round(max(0.0, min(1.0, val * decay)), 6)
+        if decayed >= 1e-6:
+            new_nodes[nid] = decayed
+    for nid in dict.fromkeys(activated_node_ids):
+        if not nid:
+            continue
+        new_nodes[nid] = round(max(0.0, min(1.0, new_nodes.get(nid, 0.0) + impulse)), 6)
+
+    return SatietyState(
+        axis_satiety=new_axes,
+        node_satiety=new_nodes,
+        turn_index=state.turn_index + 1,
+    )
+
+
+def select_active_subspace(
+    raw_salience: Dict[str, float],
+    satiety: SatietyState,
+    regime_k: Literal[1, 2, 3],
+    working_memory_lambda: float = 0.5,
+    params: Optional[CompilerHyperparams] = None,
+) -> List[str]:
+    """
+    Sélectionne au plus `K <= 3` axes formant le sous-espace actif `S(T)` en modulant la
+    saillance brute par la satiété courante :
+        effective_salience(a) = raw_salience(a) * (1 - lambda_wm * satiety(a))
+
+    Départage strictement déterministe en cas d'égalité : ordre lexicographique sur `axis_id`.
+    """
+    hp = params or CompilerHyperparams()
+    cap = min(int(regime_k), int(hp.budget_k_max), 3)
+    if cap <= 0 or not raw_salience:
+        return []
+
+    lam = max(0.0, min(1.0, float(working_memory_lambda)))
+    scored: List[Tuple[float, str]] = []
+    for axis_id, sal in raw_salience.items():
+        sat = max(0.0, min(1.0, float(satiety.axis_satiety.get(axis_id, 0.0))))
+        eff = float(sal) * (1.0 - lam * sat)
+        scored.append((-round(eff, 9), str(axis_id)))
+
+    scored.sort()
+    return [axis_id for _, axis_id in scored[:cap]]
