@@ -25,7 +25,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 APP_JS = (_ROOT / "src" / "web_gui" / "app.js").read_text(encoding="utf-8")
 INDEX_HTML = (_ROOT / "src" / "web_gui" / "index.html").read_text(encoding="utf-8")
 IA = "IA_et_LLM_Local"
-NOW = datetime(2026, 10, 25, 3)
+NOW = datetime.now().replace(hour=3, minute=0, second=0, microsecond=0)
 
 
 @pytest.fixture(autouse=True)
@@ -53,8 +53,9 @@ def test_chat_voice_and_social_candidates_with_cursors(exo_env):
     _session(db, "gemini_abc", NOW - timedelta(days=1), ["Et si je faisais un agent qui trie mes mails ?", "Comment l'héberger ?"])
     _session(db, "voice_20261024_x", NOW - timedelta(days=1), ["Idée : un podcast sur les outils locaux."])
     _session(db, "vieille", NOW - timedelta(days=90), ["Ancienne session"])
+    social_ts = (NOW - timedelta(days=5)).replace(hour=21).strftime("%Y-%m-%d %H:%M:%S")
     db.upsert_social_units([{"unit_id": "u1", "source": "messenger", "conversation_id": "a", "conversation_name": "A",
-                             "start_ts": "2026-10-20 21:00:00", "end_ts": "2026-10-20 21:00:00", "message_count": 1, "content": "x" * 250}])
+                             "start_ts": social_ts, "end_ts": social_ts, "message_count": 1, "content": "x" * 250}])
     since = (NOW - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
     items = db.get_idea_chat_candidates(since)
     assert {(i["kind"], i["ref"], i["cursor"]) for i in items} == {("chat", "gemini_abc", "1"), ("voice", "voice_20261024_x", "0")}
@@ -133,7 +134,8 @@ def test_extract_ideas_end_to_end(exo_env, monkeypatch):
     monkeypatch.setattr(llm_client, "generate_embeddings", mock.MagicMock(side_effect=ConnectionError("hors ligne")))
     stats = inc.run_incubator_pass(db)
     assert stats == {"texts": 2, "new": 1, "merged": 0}
-    assert "(chat IA, 2026-10-24)" in prompts[0] and "(mémo vocal, 2026-10-24)" in prompts[0]
+    yesterday_str = (NOW - timedelta(days=1)).strftime("%Y-%m-%d")
+    assert f"(chat IA, {yesterday_str})" in prompts[0] and f"(mémo vocal, {yesterday_str})" in prompts[0]
     ideas = db.get_ideas()
     assert [i["title"] for i in ideas] == ["Agent de tri des mails"] and ideas[0]["sources"][0]["ref"] == "gemini_abc"
     # Second passage : curseurs avancés, rien à relire

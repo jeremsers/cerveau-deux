@@ -137,7 +137,7 @@ def test_new_routes_require_token(receiver):
 
 def test_link_web_rows_to_browser_activity(exo_env):
     db = exo_env.db
-    t0 = datetime(2026, 10, 25, 14)
+    t0 = (datetime.now() - timedelta(days=1)).replace(hour=14, minute=0, second=0, microsecond=0)
     db.insert_raw_activities_batch([
         RawActivityRecord(timestamp_start=t0, timestamp_end=t0 + timedelta(minutes=10), duration_sec=600,
                           executable="Code.exe", window_title="main.py"),
