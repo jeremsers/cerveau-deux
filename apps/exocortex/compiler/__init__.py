@@ -7,11 +7,17 @@ from apps.exocortex.compiler.stage1_projection import (
     evaluate_polarity_dataset,
     load_polarity_pairs,
 )
+from apps.exocortex.compiler.stage3_budget import (
+    evaluate_sonde_2_budget_k3,
+    run_stage2_stage3_budget_routing,
+)
 
 __all__ = [
     "DEFAULT_EXOCORTEX_AXES",
     "DEFAULT_POLARITY_DATASET_PATH",
     "build_exocortex_stage1_projector",
     "evaluate_polarity_dataset",
+    "evaluate_sonde_2_budget_k3",
     "load_polarity_pairs",
+    "run_stage2_stage3_budget_routing",
 ]

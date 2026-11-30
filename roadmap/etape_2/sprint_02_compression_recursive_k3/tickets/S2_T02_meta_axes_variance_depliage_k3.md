@@ -3,7 +3,7 @@ ticket_id: "S2_T02"
 sprint: "sprint_02_compression_recursive_k3"
 epic: "Compression Récursive & Plafond K<=3"
 title: "Méta-axes (mu, sigma²), résolution située I_eff et dépliage conditionnel sous K <= 3"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "L"
 depends_on:
@@ -65,10 +65,10 @@ def select_and_unfold_axes(
 - **Herméticité tests :** aucune écriture dans `Vault_Data/`.
 
 ## 4. Critères d'Acceptation
-- [ ] Un méta-axe neutre homogène (`0.0, 0.0`) reste replié ($\sigma_Z^2 = 0$), tandis qu'un méta-axe en tension symétrique (`-0.8, +0.8`) se déplie automatiquement dès que $\sigma_Z^2 > \tau_\sigma$.
-- [ ] $I_{\text{eff}}$ varie de façon monotone et prévisible entre les 3 régimes : $K=1$ produit toujours `thinking_budget == 0` et `graph_hops == 0` ; $K=3$ active `graph_hops == 2`.
-- [ ] Même avec 20 méta-axes et 80 sous-axes en entrée, la sortie n'expose jamais plus de 3 axes par niveau.
-- [ ] Le dépliage réduit effectivement l'entropie/variance résiduelle exposée sur les axes actifs.
+- [x] Un méta-axe neutre homogène (`0.0, 0.0`) reste replié ($\sigma_Z^2 = 0$), tandis qu'un méta-axe en tension symétrique (`-0.8, +0.8`) se déplie automatiquement dès que $\sigma_Z^2 > \tau_\sigma$.
+- [x] $I_{\text{eff}}$ varie de façon monotone et prévisible entre les 3 régimes : $K=1$ produit toujours `thinking_budget == 0` et `graph_hops == 0` ; $K=3$ active `graph_hops == 2`.
+- [x] Même avec 20 méta-axes et 80 sous-axes en entrée, la sortie n'expose jamais plus de 3 axes par niveau.
+- [x] Le dépliage réduit effectivement l'entropie/variance résiduelle exposée sur les axes actifs.
 
 ## 5. Critères de Sortie pour l'Audit
 - **Sonde 2 :** `0` violation de `K_BUDGET_EXCEEDED` sur 100 % du corpus, et réduction de variance interne $\ge 25\%$ sur les méta-axes dépliés.

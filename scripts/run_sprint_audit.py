@@ -313,12 +313,19 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     """
     import numpy as np
 
-    from apps.exocortex.compiler import build_exocortex_stage1_projector, evaluate_polarity_dataset
+    from apps.exocortex.compiler import (
+        build_exocortex_stage1_projector,
+        evaluate_polarity_dataset,
+        evaluate_sonde_2_budget_k3,
+    )
 
     s1_accs: List[float] = []
     s1_seps: List[float] = []
     s1_leaks = 0
     pair_count = 0
+    s2_violations = 0
+    s2_var_reds: List[float] = []
+    s2_sym_ok = True
     for seed in CRN_SEEDS:
         proj = build_exocortex_stage1_projector(kappa=3.0, seed=seed)
         res = evaluate_polarity_dataset(proj, min_accuracy=0.90, min_separation=0.60)
@@ -327,9 +334,17 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
         s1_leaks += int(res["privacy_leaks"])
         pair_count = int(res["pair_count"])
 
+        s2 = evaluate_sonde_2_budget_k3(seed=seed)
+        s2_violations += int(s2["k_violations"])
+        s2_var_reds.append(float(s2["mean_variance_reduction"]))
+        s2_sym_ok = s2_sym_ok and bool(s2["symmetric_unfolded_ok"]) and bool(s2["neutral_folded_ok"])
+
     min_acc = float(np.min(s1_accs))
     min_sep = float(np.min(s1_seps))
     s1_ok = (min_acc >= 0.90 and min_sep >= 0.60 and s1_leaks == 0 and pair_count >= 40)
+
+    min_var_red = float(np.min(s2_var_reds))
+    s2_ok = (s2_violations == 0 and min_var_red >= 0.25 and s2_sym_ok)
 
     checks = [
         GateCheck(
@@ -339,10 +354,10 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=s1_ok,
         ),
         GateCheck(
-            name="Sonde 2 — Plafond K <= 3 & entropie (hook S2_T02–S2_T03)",
+            name="Sonde 2 — Plafond K <= 3 & entropie (5 CRN)",
             target="0 violation / -25% var",
-            measured="PENDING (en attente S2_T02–S2_T03)",
-            passed=False,
+            measured=f"violations={s2_violations} / min réd. var={min_var_red:.1%}",
+            passed=s2_ok,
         ),
         GateCheck(
             name="Latence CPU Étages 1–5 (hook S2_T04)",
@@ -361,7 +376,13 @@ def _run_sprint_2_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "privacy_leaks": s1_leaks,
             "passed": s1_ok,
         },
-        "sonde_2": {"status": "pending_S2_T02_S2_T03"},
+        "sonde_2": {
+            "k_violations": s2_violations,
+            "crn_variance_reductions": s2_var_reds,
+            "min_variance_reduction": round(min_var_red, 4),
+            "symmetric_non_smoothing_ok": s2_sym_ok,
+            "passed": s2_ok,
+        },
         "latency_stages_1_5": {"status": "pending_S2_T04"},
     }
     return checks, details
