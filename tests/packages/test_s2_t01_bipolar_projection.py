@@ -99,14 +99,18 @@ def test_project_batch_1000_x_20_under_5ms_cpu():
     rng = np.random.default_rng(101)
     X = l2_normalize(rng.standard_normal((1000, BGE_M3_DIM)).astype(np.float32))
 
-    # Warm-up BLAS
-    _ = projector.project_batch(X[:10])
+    # Warm-up BLAS sur la taille réelle puis médiane sur 5 exécutions (évite le bruit OS ponctuel)
+    _ = projector.project_batch(X)
 
-    t0 = time.perf_counter()
-    out = projector.project_batch(X)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    timings_ms = []
+    out = None
+    for _ in range(5):
+        t0 = time.perf_counter()
+        out = projector.project_batch(X)
+        timings_ms.append((time.perf_counter() - t0) * 1000.0)
+    elapsed_ms = float(np.median(timings_ms))
 
-    assert out.shape == (1000, 20)
+    assert out is not None and out.shape == (1000, 20)
     assert float(out.min()) >= -1.0 and float(out.max()) <= 1.0
     assert elapsed_ms < 5.0, f"project_batch(1000x20) trop lent : {elapsed_ms:.2f} ms (>= 5 ms)"
 

@@ -812,6 +812,47 @@ def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     zero_xss = "onclick=" not in js_v10.lower()
     api_ok = bool(c401 and c403 and c200 and contracts_ok and zero_xss and api_p95 < 60.0)
 
+    # Contrôle S4_T03 : Harnais complet 5 Sondes × 5 CRN + OFAT 7 params + 3 Grilles 2D + 5 Duels + LATEST_HANDOFF <= 150 Ko
+    from apps.exocortex.probes import run_full_etape2_audit_campaign
+
+    s4_handoff_path = (
+        _REPO_ROOT
+        / "roadmap"
+        / "etape_2"
+        / "sprint_04_integration_v096_audit"
+        / "audit"
+        / "LATEST_HANDOFF.md"
+    )
+    camp_out = run_full_etape2_audit_campaign(
+        handoff_output_path=s4_handoff_path,
+        seeds=CRN_SEEDS,
+        use_disk_lancedb_s4=True,
+        metadata={
+            "Commit SHA": _git_head_sha(),
+            "Latence API /api/v2/compiler/frame (p50 / p95)": f"{api_p50:.2f} ms / {api_p95:.2f} ms",
+            "Sécurité API (401 / 403 / 0 XSS / contrats)": f"{c401} / {c403} / {zero_xss} / {contracts_ok}",
+        },
+    )
+    camp = camp_out["campaign"]
+    ofat_rep = camp_out["ofat"]
+    g_ks = camp_out["grid_kappa_seam"]
+    g_us = camp_out["grid_unfold_satiety"]
+    g_ih = camp_out["grid_iso_hot"]
+    tx_b = camp_out["transmission_bench"]
+    handoff_bytes = int(camp_out["handoff_bytes"])
+    passed_probes = sum(1 for s in camp.probe_summaries.values() if s.passed)
+    total_probes = len(camp.probe_summaries)
+    harness_ok = bool(
+        camp.all_passed
+        and total_probes == 5
+        and passed_probes == 5
+        and camp.triage.total_defects() == 0
+        and camp_out["crn_reproducible"]
+        and len(ofat_rep.curves) == 7
+        and float(tx_b["latency_7_stages_p95_ms"]) < 50.0
+        and 0 < handoff_bytes <= MAX_HANDOFF_BYTES
+    )
+
     checks = [
         GateCheck(
             name="Sonde 5 — Anti-hystérésis `Profil_Cognitif.md` (`S4_T01`)",
@@ -832,13 +873,19 @@ def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=api_ok,
         ),
         GateCheck(
-            name="Harnais complet 5 Sondes, OFAT 7 params & 3 Grilles 2D (hook S4_T03)",
-            target="5/5 sondes PASS & LATEST_HANDOFF <= 150 Ko",
-            measured="PENDING (en attente S4_T03)",
-            passed=False,
+            name="Harnais Final 5 Sondes × 5 CRN, OFAT 7 params & 3 Grilles 2D (`S4_T03`)",
+            target="5/5 PASS / CRN<=1e-6 / 7 étages<50 ms / <=150 Ko",
+            measured=(
+                f"{passed_probes}/{total_probes} PASS, CRN_delta={camp_out['crn_max_delta']:.2e}, "
+                f"OFAT={len(ofat_rep.curves)} params, 7-étages p95={tx_b['latency_7_stages_p95_ms']:.2f} ms, "
+                f"HANDOFF={handoff_bytes / 1024:.1f} Ko"
+            ),
+            passed=harness_ok,
         ),
     ]
     details = {
+        "custom_handoff_path": str(s4_handoff_path),
+        "dataset_sha256": camp_out["dataset_sha256"],
         "sonde_5": {
             "passed": s5_ok,
             "pivot_reflected": pivot_reflected,
@@ -855,7 +902,32 @@ def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "p50_ms": round(api_p50, 3),
             "p95_ms": round(api_p95, 3),
         },
-        "audit_harness": {"status": "pending_S4_T03"},
+        "audit_harness": {
+            "passed": harness_ok,
+            "probes_passed": f"{passed_probes}/{total_probes}",
+            "overall_score": camp.overall_score,
+            "crn_max_delta": camp_out["crn_max_delta"],
+            "probes": {pid: s.metrics_summary for pid, s in camp.probe_summaries.items()},
+            "ofat_recommended": {
+                k: {
+                    "nominal": c.nominal_value,
+                    "recommended": c.recommended_value,
+                    "plateau": [c.plateau_min, c.plateau_max],
+                    "spread": c.score_spread,
+                }
+                for k, c in ofat_rep.curves.items()
+            },
+            "grids_2d": {
+                "kappa_x_seam": (g_ks.best_x, g_ks.best_y, g_ks.best_score),
+                "unfold_x_satiety": (g_us.best_x, g_us.best_y, g_us.best_score),
+                "iso_x_hot": (g_ih.best_x, g_ih.best_y, g_ih.best_score),
+            },
+            "latency_7_stages_ms": {
+                "p50": tx_b["latency_7_stages_p50_ms"],
+                "p95": tx_b["latency_7_stages_p95_ms"],
+            },
+            "handoff_bytes": handoff_bytes,
+        },
     }
     return checks, details
 
@@ -1301,7 +1373,8 @@ def run_sprint_audit(sprint_num: int) -> int:
 
     rundown_path.write_text(rundown_md, encoding="utf-8")
     concat_path.write_text(concat_md, encoding="utf-8")
-    handoff_path.write_text(handoff_md, encoding="utf-8")
+    if not (bench_details.get("custom_handoff_path") and handoff_path.exists()):
+        handoff_path.write_text(handoff_md, encoding="utf-8")
 
     handoff_size = handoff_path.stat().st_size
     print(f"[AUDIT SPRINT {spec.sprint_num:02d}] Verdict : {verdict}")

@@ -3,7 +3,7 @@ ticket_id: "S4_T03"
 sprint: "sprint_04_integration_v096_audit"
 epic: "Harnais d'Audit, Calibration & Handoff"
 title: "Harnais d'audit et calibration (CRN, OFAT, grille 2D, 5 sondes, LATEST_HANDOFF.md <= 150 Ko)"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "L"
 depends_on:
@@ -72,11 +72,11 @@ def compile_latest_handoff(
 - **Herméticité tests :** aucune lecture/écriture sur `Vault_Data/` réel ; exécution de bout en bout reproductible à $10^{-6}$ près sur graines CRN identiques.
 
 ## 4. Critères d'Acceptation
-- [ ] Les 5 sondes obligatoires (`S1` à `S5`) sont implémentées et exécutables par une commande unique CPU.
-- [ ] Deux exécutions identiques avec les mêmes graines CRN produisent des scores strictement égaux (`delta <= 1e-6`).
-- [ ] Le balayage OFAT couvre les 7 hyperparamètres et la grille 2D couvre `kappa × seam_margin_threshold` (plus les couples secondaires).
-- [ ] Le triage mécanique vérifie tous les drapeaux (`K_BUDGET_EXCEEDED`, `VRAM_ALLOCATION_DETECTED`, `VAULT_MUTATION_DETECTED`, `PRIVACY_TOPIC_LEAK`, `UNCLOSED_THOUGHT`, `TRUNCATED_SENTENCE`, `QUOTE_LEAK`).
-- [ ] Test dédié prouvant que même avec 500 traces synthétiques en entrée, `LATEST_HANDOFF.md` reste `<= 153 600` octets et syntaxiquement intègre.
+- [x] Les 5 sondes obligatoires (`S1` à `S5`) sont implémentées et exécutables par une commande unique CPU.
+- [x] Deux exécutions identiques avec les mêmes graines CRN produisent des scores strictement égaux (`delta <= 1e-6`).
+- [x] Le balayage OFAT couvre les 7 hyperparamètres et la grille 2D couvre `kappa × seam_margin_threshold` (plus les couples secondaires).
+- [x] Le triage mécanique vérifie tous les drapeaux (`K_BUDGET_EXCEEDED`, `VRAM_ALLOCATION_DETECTED`, `VAULT_MUTATION_DETECTED`, `PRIVACY_TOPIC_LEAK`, `UNCLOSED_THOUGHT`, `TRUNCATED_SENTENCE`, `QUOTE_LEAK`).
+- [x] Test dédié prouvant que même avec 500 traces synthétiques en entrée, `LATEST_HANDOFF.md` reste `<= 153 600` octets et syntaxiquement intègre.
 
 ## 5. Critères de Sortie pour l'Audit
 - Exécution complète de la campagne finale dans `sprint_04_integration_v096_audit/audit/` produisant :

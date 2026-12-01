@@ -17,7 +17,7 @@ Brancher le Compilateur de Contexte Topologique et le Moteur Différentiel sur l
 | :--- | :--- | :--- | :---: |
 | `S4_T01` | [Branchement `socratic_engine.py` & `drive_compiler.py` (bloc dynamique anti-hystérésis)](tickets/S4_T01_branchement_socratic_engine_drive_compiler.md) | `S3_T02`, `S3_T03`, `S3_T04` | `done` |
 | `S4_T02` | [Endpoints FastAPI (`/api/v2/compiler/*`) & vues des coutures dans `src/web_gui/`](tickets/S4_T02_endpoints_fastapi_vue_coutures_web_gui.md) | `S3_T04`, `S4_T01` | `done` |
-| `S4_T03` | [Harnais d'audit & calibration (CRN, OFAT, grille 2D, 5 sondes, `LATEST_HANDOFF.md <= 150 Ko`)](tickets/S4_T03_harnais_audit_calibration_handoff.md) | `S4_T01`, `S4_T02` | `planned` |
+| `S4_T03` | [Harnais d'audit & calibration (CRN, OFAT, grille 2D, 5 sondes, `LATEST_HANDOFF.md <= 150 Ko`)](tickets/S4_T03_harnais_audit_calibration_handoff.md) | `S4_T01`, `S4_T02` | `done` |
 
 ## Porte d'Audit Finale Étape 2 (Sprint Gate)
 * Plan détaillé : [audit/AUDIT_PLAN.md](audit/AUDIT_PLAN.md)

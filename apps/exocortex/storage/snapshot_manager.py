@@ -78,6 +78,10 @@ class SnapshotManager:
         self.vector_adapter = vector_adapter
         self.embedder = embedder
         self.kappa = float(kappa)
+        # Cache borné (<= 8 snapshots) validé à chaque lecture par empreinte SQLite (COUNT, MAX(id))
+        self._decoded_snapshot_cache: Dict[
+            str, Tuple[Tuple[Any, ...], Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]]]
+        ] = {}
 
     @contextmanager
     def _write_conn(self) -> Generator[sqlite3.Connection, None, None]:
@@ -326,6 +330,7 @@ class SnapshotManager:
                 rows_to_insert,
             )
 
+        self._decoded_snapshot_cache.pop(snap_id, None)
         duration_ms = (time.perf_counter() - t_start) * 1000.0
         return SnapshotSummary(
             snapshot_id=snap_id,
@@ -480,59 +485,100 @@ class SnapshotManager:
         exclude_topics: Optional[Sequence[str]] = None,
     ) -> Tuple[Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]], Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]]]:
         """
-        Charge en une unique connexion/requête SQLite lecture seule les nœuds et centroïdes
+        Charge en une unique connexion SQLite lecture seule les nœuds et centroïdes
         de `snapshot_t1_id` et `snapshot_t2_id` (0 Mo VRAM, < 5 ms pour 50+ branches).
+        Valide le cache borné en mémoire par empreinte SQLite `(created_at, total_beliefs, COUNT, MAX(id))`.
         """
         exclude_set = {t.strip() for t in (exclude_topics or ()) if t and t.strip()}
+        requested_ids = (snapshot_t1_id,) if snapshot_t1_id == snapshot_t2_id else (snapshot_t1_id, snapshot_t2_id)
+        fingerprints: Dict[str, Tuple[Any, ...]] = {}
+        missing_ids: List[str] = []
+
         with self._read_conn() as conn:
             prev_factory = conn.row_factory
             conn.row_factory = None
             try:
-                rows = conn.execute(
-                    """
-                    SELECT snapshot_id, node_level, node_path, centroid_bge_m3,
-                           polarity_map, belief_count, entity_count, cohesion_score
-                    FROM tree_snapshots
-                    WHERE snapshot_id IN (?, ?);
+                placeholders = ",".join("?" for _ in requested_ids)
+                meta_rows = conn.execute(
+                    f"""
+                    SELECT r.snapshot_id, r.created_at, r.total_beliefs,
+                           COUNT(t.id), COALESCE(MAX(t.id), 0)
+                    FROM snapshot_runs r
+                    LEFT JOIN tree_snapshots t ON t.snapshot_id = r.snapshot_id
+                    WHERE r.snapshot_id IN ({placeholders})
+                    GROUP BY r.snapshot_id;
                     """,
-                    (snapshot_t1_id, snapshot_t2_id),
+                    requested_ids,
                 ).fetchall()
+                for sid, created_at, total_beliefs, row_cnt, max_id in meta_rows:
+                    fp = (str(created_at), int(total_beliefs), int(row_cnt), int(max_id))
+                    fingerprints[str(sid)] = fp
+                    cached = self._decoded_snapshot_cache.get(str(sid))
+                    if cached is None or cached[0] != fp:
+                        missing_ids.append(str(sid))
+
+                rows: List[Tuple[Any, ...]] = []
+                if missing_ids:
+                    miss_ph = ",".join("?" for _ in missing_ids)
+                    rows = conn.execute(
+                        f"""
+                        SELECT snapshot_id, node_level, node_path, centroid_bge_m3,
+                               polarity_map, belief_count, entity_count, cohesion_score
+                        FROM tree_snapshots
+                        WHERE snapshot_id IN ({miss_ph});
+                        """,
+                        tuple(missing_ids),
+                    ).fetchall()
             except sqlite3.OperationalError:
                 return {}, {}
             finally:
                 conn.row_factory = prev_factory
 
-        nodes_t1: Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]] = {}
-        nodes_t2: Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]] = {}
-        blob_cache: Dict[bytes, np.ndarray] = {}
-        pol_cache: Dict[str, Dict[str, Dict[str, float]]] = {}
-        for sid, nlevel, node_path, raw_blob, raw_pol, bcnt, ecnt, coh in rows:
-            if exclude_set and _is_branch_excluded(node_path, exclude_set):
-                continue
-            if isinstance(raw_pol, str):
-                pol_map = pol_cache.get(raw_pol)
-                if pol_map is None:
-                    pol_map = json.loads(raw_pol)
-                    pol_cache[raw_pol] = pol_map
-            else:
-                pol_map = dict(raw_pol or {})
-            node = TreeNodeSnapshot.model_construct(
-                snapshot_id=sid,
-                node_level=nlevel,
-                node_path=node_path,
-                polarity_map=pol_map,
-                belief_count=bcnt,
-                entity_count=ecnt,
-                cohesion_score=float(coh),
-            )
-            vec = blob_cache.get(raw_blob)
-            if vec is None:
-                vec = unpack_vector_f32(raw_blob)
-                blob_cache[raw_blob] = vec
-            if sid == snapshot_t1_id:
-                nodes_t1[node_path] = (node, vec)
-            if sid == snapshot_t2_id:
-                nodes_t2[node_path] = (node, vec)
+        if missing_ids:
+            decoded_by_sid: Dict[str, Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]]] = {
+                sid: {} for sid in missing_ids
+            }
+            blob_cache: Dict[bytes, np.ndarray] = {}
+            pol_cache: Dict[str, Dict[str, Dict[str, float]]] = {}
+            for sid, nlevel, node_path, raw_blob, raw_pol, bcnt, ecnt, coh in rows:
+                if isinstance(raw_pol, str):
+                    pol_map = pol_cache.get(raw_pol)
+                    if pol_map is None:
+                        pol_map = json.loads(raw_pol)
+                        pol_cache[raw_pol] = pol_map
+                else:
+                    pol_map = dict(raw_pol or {})
+                node = TreeNodeSnapshot.model_construct(
+                    snapshot_id=sid,
+                    node_level=nlevel,
+                    node_path=node_path,
+                    polarity_map=pol_map,
+                    belief_count=bcnt,
+                    entity_count=ecnt,
+                    cohesion_score=float(coh),
+                )
+                vec = blob_cache.get(raw_blob)
+                if vec is None:
+                    vec = unpack_vector_f32(raw_blob)
+                    blob_cache[raw_blob] = vec
+                decoded_by_sid[sid][node_path] = (node, vec)
+
+            for sid, nodes_map in decoded_by_sid.items():
+                fp = fingerprints.get(sid)
+                if fp is not None:
+                    self._decoded_snapshot_cache[sid] = (fp, nodes_map)
+                    while len(self._decoded_snapshot_cache) > 8:
+                        oldest_key = next(iter(self._decoded_snapshot_cache))
+                        self._decoded_snapshot_cache.pop(oldest_key, None)
+
+        raw_t1 = self._decoded_snapshot_cache[snapshot_t1_id][1] if snapshot_t1_id in fingerprints else {}
+        raw_t2 = self._decoded_snapshot_cache[snapshot_t2_id][1] if snapshot_t2_id in fingerprints else {}
+
+        if not exclude_set:
+            return dict(raw_t1), dict(raw_t2)
+
+        nodes_t1 = {p: v for p, v in raw_t1.items() if not _is_branch_excluded(p, exclude_set)}
+        nodes_t2 = {p: v for p, v in raw_t2.items() if not _is_branch_excluded(p, exclude_set)}
         return nodes_t1, nodes_t2
 
     def select_reference_snapshot(
