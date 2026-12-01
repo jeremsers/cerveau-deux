@@ -3,7 +3,7 @@ Adaptateur LanceDB pur CPU (0 Mo VRAM) pour le Compilateur de Contexte Topologiq
 
 Permet de lire les vecteurs bge-m3 pré-calculés sans jamais appeler Ollama/GPU,
 d'agréger les vecteurs par branche taxonomique (macro_topic / sub_topic) et d'effectuer
-des projections cosinus vectorisées pur CPU.
+des projections cosinus vectorisées pur CPU avec auto-exclusion lignée et filtrage privé.
 """
 
 from __future__ import annotations
@@ -14,6 +14,20 @@ from typing import Any, Dict, List, Optional, Sequence, Set
 import numpy as np
 
 from packages.memory_topology.embedding_bridge import BGE_M3_DIM, l2_normalize
+
+
+def is_same_taxonomic_lineage(branch_a: Optional[str], branch_b: Optional[str]) -> bool:
+    """
+    Retourne True si `branch_a` et `branch_b` sont identiques ou liés par une relation
+    parent/enfant taxonomique directe (`A` parent de `A/B`, ou `A/B` enfant de `A`).
+    """
+    if not branch_a or not branch_b:
+        return False
+    a = branch_a.strip().strip("/")
+    b = branch_b.strip().strip("/")
+    if not a or not b:
+        return False
+    return a == b or a.startswith(f"{b}/") or b.startswith(f"{a}/")
 
 
 class LanceDBAdapter:
@@ -31,11 +45,18 @@ class LanceDBAdapter:
         self.table_name = table_name
         self._table = table
         self._records: Optional[List[Dict[str, Any]]] = list(records) if records is not None else None
+        self._cached_table_records: Optional[List[Dict[str, Any]]] = None
         self.dim = int(dim)
+
+    def invalidate_cache(self) -> None:
+        """Vide le cache mémoire des enregistrements lus depuis la table LanceDB."""
+        self._cached_table_records = None
 
     def _load_raw_records(self) -> List[Dict[str, Any]]:
         if self._records is not None:
             return self._records
+        if self._cached_table_records is not None:
+            return self._cached_table_records
 
         tbl = self._table
         if tbl is None and self.store_dir is not None and self.store_dir.exists():
@@ -57,8 +78,11 @@ class LanceDBAdapter:
         try:
             df = tbl.to_pandas()
             if df.empty:
+                self._cached_table_records = []
                 return []
-            return df.to_dict("records")
+            loaded = df.to_dict("records")
+            self._cached_table_records = loaded
+            return loaded
         except Exception:
             return []
 
@@ -97,16 +121,19 @@ class LanceDBAdapter:
         top_k: int = 10,
         exclude_branch: Optional[str] = None,
         exclude_topics: Optional[Sequence[str]] = None,
+        target_branch: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Recherche cosinus pur CPU (0 Mo VRAM) dans les vecteurs chargés, avec exclusion
-        optionnelle d'une branche et de macro-catégories confidentielles.
+        stricte de lignée (`exclude_branch` : même branche, parent ou enfant), filtrage
+        des macro-catégories confidentielles (`exclude_topics`) et filtre optionnel `target_branch`.
         """
         query = l2_normalize(np.asarray(vector, dtype=np.float32))
         if query.shape != (self.dim,):
             raise ValueError(f"Vecteur requête attendu de forme ({self.dim},), reçu {query.shape}.")
 
         excluded: Set[str] = {t.strip() for t in (exclude_topics or ()) if t and t.strip()}
+        target_clean = target_branch.strip().strip("/") if target_branch else None
         candidates: List[Dict[str, Any]] = []
         vectors: List[np.ndarray] = []
 
@@ -116,7 +143,9 @@ class LanceDBAdapter:
             branch = f"{macro}/{sub}" if (macro and sub) else macro
             if macro in excluded or branch in excluded:
                 continue
-            if exclude_branch and (branch == exclude_branch or branch.startswith(f"{exclude_branch}/")):
+            if exclude_branch and is_same_taxonomic_lineage(branch, exclude_branch):
+                continue
+            if target_clean and branch != target_clean:
                 continue
             vec = self._extract_unit_vector(rec.get("vector"))
             if vec is None:

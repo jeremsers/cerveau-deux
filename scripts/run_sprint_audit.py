@@ -441,7 +441,11 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
 
     import numpy as np
 
-    from apps.exocortex.compiler import evaluate_sonde_3_macro_parallax
+    from apps.exocortex.compiler import (
+        evaluate_sonde_3_macro_parallax,
+        evaluate_sonde_4_isomorphism,
+        run_sprint3_isomorphism_calibration,
+    )
     from packages.cognitive_core import compute_micro_parallax
     from packages.schemas import AxisProjectionState, CompiledCognitiveFrame
 
@@ -504,6 +508,39 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
         and s3_p95 < 10.0
     )
 
+    s4_recalls: List[float] = []
+    s4_fprs: List[float] = []
+    s4_ev_rates: List[float] = []
+    s4_all_latencies_ms: List[float] = []
+    s4_leaks = 0
+    s4_traj_count = 0
+    for seed in CRN_SEEDS:
+        r4 = evaluate_sonde_4_isomorphism(seed=seed, isomorphism_min_sim=0.72, use_disk_lancedb=True)
+        s4_recalls.append(float(r4["recall"]))
+        s4_fprs.append(float(r4["fpr"]))
+        s4_ev_rates.append(float(r4["evidence_exact_rate"]))
+        s4_all_latencies_ms.extend(float(x) for x in r4["latencies_ms"])
+        s4_leaks += int(r4["privacy_leaks"])
+        s4_traj_count = int(r4["trajectory_count"])
+
+    min_s4_rec = float(np.min(s4_recalls))
+    max_s4_fpr = float(np.max(s4_fprs))
+    min_s4_ev = float(np.min(s4_ev_rates))
+    s4_p50 = float(np.percentile(s4_all_latencies_ms, 50)) if s4_all_latencies_ms else 0.0
+    s4_p95 = float(np.percentile(s4_all_latencies_ms, 95)) if s4_all_latencies_ms else 0.0
+    s4_ok = bool(
+        s4_traj_count >= 15
+        and s4_leaks == 0
+        and max_s4_fpr < 0.15
+        and min_s4_rec >= 0.70
+        and min_s4_ev >= 0.90
+        and s4_p95 < 15.0
+    )
+
+    s3_cal = run_sprint3_isomorphism_calibration(seeds=CRN_SEEDS)
+    s3_cal_best = s3_cal["best_2d_point"]
+    s3_cal_ok = bool(s3_cal["ofat_non_flat"] and float(s3_cal_best["pareto_score"]) >= 0.85)
+
     checks = [
         GateCheck(
             name="Micro-parallaxe de session (`S3_T01`, pivots & angles morts)",
@@ -521,10 +558,22 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=s3_ok,
         ),
         GateCheck(
-            name="Sonde 4 — Faux positifs isomorphisme (hook S3_T03)",
-            target="FPR < 15% / R >= 70%",
-            measured="PENDING (en attente S3_T03)",
-            passed=False,
+            name=f"Sonde 4 — Isomorphisme inter-branches ({s4_traj_count} traj. × 5 CRN)",
+            target="FPR<15% / R>=70% / preuves>=90% / p95<15 ms",
+            measured=(
+                f"max FPR={max_s4_fpr:.1%}, min R={min_s4_rec:.1%}, "
+                f"preuves={min_s4_ev:.1%}, p50={s4_p50:.2f} ms / p95={s4_p95:.2f} ms (fuites={s4_leaks})"
+            ),
+            passed=s4_ok,
+        ),
+        GateCheck(
+            name="Calibration OFAT `isomorphism_min_sim` & Grille 2D `iso × hot`",
+            target="Courbe non plate & Pareto >= 0.85",
+            measured=(
+                f"non_plat={s3_cal['ofat_non_flat']} / opt=(tau={s3_cal_best['isomorphism_min_sim']}, "
+                f"hot={s3_cal_best['hot_dissonance_delta']}, Pareto={s3_cal_best['pareto_score']:.2f})"
+            ),
+            passed=s3_cal_ok,
         ),
         GateCheck(
             name="Latence 7 étages CPU & triage transmission/GBNF (hook S3_T04)",
@@ -553,7 +602,17 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "p95_50_branches_ms": round(s3_p95, 3),
             "topology_emerged_dormant_ok": s3_topo_ok,
         },
-        "sonde_4": {"status": "pending_S3_T03"},
+        "sonde_4": {
+            "passed": s4_ok,
+            "trajectory_count": s4_traj_count,
+            "privacy_leaks": s4_leaks,
+            "max_fpr": round(max_s4_fpr, 4),
+            "min_recall": round(min_s4_rec, 4),
+            "min_evidence_exact_rate": round(min_s4_ev, 4),
+            "p50_ms": round(s4_p50, 3),
+            "p95_ms": round(s4_p95, 3),
+            "calibration": s3_cal,
+        },
         "transmission_gbnf": {"status": "pending_S3_T04"},
     }
     return checks, details

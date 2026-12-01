@@ -3,7 +3,7 @@ ticket_id: "S3_T03"
 sprint: "sprint_03_moteur_differentiel_isomorphisme"
 epic: "Moteur Différentiel — Isomorphisme Inter-Branches"
 title: "Transfert par isomorphisme inter-branches via LanceDB CPU (Iso(B -> B'))"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "L"
 depends_on:
@@ -58,11 +58,11 @@ def detect_cross_branch_isomorphisms(
 - **Herméticité tests :** LanceDB instancié uniquement dans `tmp_path` (`Vault_Data/` intact).
 
 ## 4. Critères d'Acceptation
-- [ ] Rejet de tout candidat sous `isomorphism_min_sim` ($\tau_{\text{iso}}$) ou issu de la même branche/lignée.
-- [ ] Détection des vrais transferts isomorphes implantés dans `temporal_pivots.jsonl` avec `supporting_evidence_ids` exacts.
-- [ ] Rejet des pièges distracteurs (`false_isomorphism_traps` : même vocabulaire sans déformation parallèle).
-- [ ] Qualification `high` vs `medium` cohérente avec les seuils calibrés et plafonnement à `max_alerts <= 3`.
-- [ ] Enregistrement optionnel dans `seams_log` (`seam_type = 'isomorphism'`).
+- [x] Rejet de tout candidat sous `isomorphism_min_sim` ($\tau_{\text{iso}}$) ou issu de la même branche/lignée.
+- [x] Détection des vrais transferts isomorphes implantés dans `temporal_pivots.jsonl` avec `supporting_evidence_ids` exacts.
+- [x] Rejet des pièges distracteurs (`false_isomorphism_traps` : même vocabulaire sans déformation parallèle).
+- [x] Qualification `high` vs `medium` cohérente avec les seuils calibrés et plafonnement à `max_alerts <= 3`.
+- [x] Enregistrement optionnel dans `seams_log` (`seam_type = 'isomorphism'`).
 
 ## 5. Critères de Sortie pour l'Audit
 - **Sonde 4 (Taux de faux positifs d'isomorphisme) :** FPR **`< 15%`** et rappel sur vrais isomorphismes **`>= 70%`**.
