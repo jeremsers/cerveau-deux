@@ -1086,6 +1086,15 @@ def ingest_kanban_spec(req: SpecIngestRequest) -> Dict[str, Any]:
 
 
 # ==============================================================================
+# 5b. COMPILATEUR DE CONTEXTE TOPOLOGIQUE v2 (ÉTAPE 2 — 0 MO VRAM)
+# ==============================================================================
+
+from src.api.compiler_routes import router as compiler_v2_router
+
+app.include_router(compiler_v2_router)
+
+
+# ==============================================================================
 # 6. SERVEUR DE FICHIERS STATIQUES WEB COMMAND CENTER
 # ==============================================================================
 

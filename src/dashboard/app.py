@@ -1,6 +1,11 @@
 """
 Module 6 : Dashboard Streamlit "Bandeur de Stats" (Télémétrie Cognitive & Archéologie Épistémique).
-Interface analytique locale complète, moderne et sombre, interrogeant directement telemetry.db en mode lecture seule.
+
+[DÉPRÉCIÉ — Étape 2 / S4_T02]
+L'interface principale unique d'Exocortex est désormais le Command Center Web FastAPI
+(`src/api/server.py` + `src/web_gui/`, incluant les vues `/api/v2/compiler/*` : Radar K<=3,
+Timeline ΔP t1->t2, Ponts d'isomorphisme et Coutures). Ce module Streamlit est conservé
+en lecture seule pour compatibilité historique et ne reçoit plus de nouvelles vues.
 """
 
 from __future__ import annotations

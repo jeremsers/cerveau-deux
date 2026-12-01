@@ -3,7 +3,7 @@ ticket_id: "S4_T02"
 sprint: "sprint_04_integration_v096_audit"
 epic: "Command Center FastAPI & Vues Coutures"
 title: "Endpoints FastAPI (/api/v2/compiler/*) et vues Coutures / Delta / Isomorphisme dans src/web_gui/"
-status: "planned"
+status: "done"
 priority: "P1"
 complexity: "L"
 depends_on:
@@ -49,11 +49,11 @@ PATCH /api/v2/compiler/seams/{seam_id}                 -> SeamEventRecord (statu
 - **Herméticité tests :** tests via `TestClient(app)` sur base temporaire (`exo_env`), `Vault_Data/` intact.
 
 ## 4. Critères d'Acceptation
-- [ ] Tous les endpoints `/api/v2/compiler/*` répondent avec des schémas Pydantic stricts et valident les statuts (`422` sur statut de couture inconnu).
-- [ ] `POST /snapshots` et `PATCH /seams/{id}` renvoient `401`/`403` sans jeton local ou sur requête inter-site (`Sec-Fetch-Site: cross-site`).
-- [ ] Les 3 sous-vues dans `src/web_gui/` (Radar $K \le 3$, Timeline $\Delta P_{t_1 \to t_2}$, Ponts d'isomorphisme) sont câblées sur l'API réelle avec gestion propre de l'état vide (« aucun snapshot encore créé »).
-- [ ] Tests de contrat API ↔ `app.js` ajoutés (motif `test_v054`) vérifiant que chaque route appelée dans `app.js` existe dans FastAPI et que chaque clé JSON lue correspond au schéma Pydantic.
-- [ ] Dépréciation de `src/dashboard/app.py` (Streamlit) documentée (aucune nouvelle vue ajoutée dans Streamlit).
+- [x] Tous les endpoints `/api/v2/compiler/*` répondent avec des schémas Pydantic stricts et valident les statuts (`422` sur statut de couture inconnu).
+- [x] `POST /snapshots` et `PATCH /seams/{id}` renvoient `401`/`403` sans jeton local ou sur requête inter-site (`Sec-Fetch-Site: cross-site`).
+- [x] Les 3 sous-vues dans `src/web_gui/` (Radar $K \le 3$, Timeline $\Delta P_{t_1 \to t_2}$, Ponts d'isomorphisme) sont câblées sur l'API réelle avec gestion propre de l'état vide (« aucun snapshot encore créé »).
+- [x] Tests de contrat API ↔ `app.js` ajoutés (motif `test_v054`) vérifiant que chaque route appelée dans `app.js` existe dans FastAPI et que chaque clé JSON lue correspond au schéma Pydantic.
+- [x] Dépréciation de `src/dashboard/app.py` (Streamlit) documentée (aucune nouvelle vue ajoutée dans Streamlit).
 
 ## 5. Critères de Sortie pour l'Audit
 - 100 % des tests de contrat API ↔ `app.js` et des tests de sécurité (`403` cross-site, `401` sans jeton, 0 interpolation `innerHTML` non échappée) passent sur CPU.

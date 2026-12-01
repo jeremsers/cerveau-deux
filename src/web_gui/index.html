@@ -126,6 +126,10 @@
         <span>💡</span>
         <span>9. Incubateur</span>
       </button>
+      <button data-view="compiler" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-2 text-slate-400 hover:text-slate-200 hover:bg-cyber-800">
+        <span>🧭</span>
+        <span>10. Compilateur &amp; Coutures</span>
+      </button>
     </div>
   </nav>
 
@@ -798,6 +802,91 @@
           <span class="text-xs text-slate-400 font-mono">Tâches remises à plus tard</span>
         </div>
         <div id="icebox-cards-list" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+      </div>
+    </section>
+
+    <!-- --------------------------------------------------------------------- -->
+    <!-- VUE 10 : COMPILATEUR TOPOLOGIQUE, RADAR K<=3, DELTA & ISOMORPHISMES   -->
+    <!-- --------------------------------------------------------------------- -->
+    <section id="view-compiler" class="view-panel hidden space-y-6">
+      <div class="cyber-card p-4 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="text-lg font-bold text-slate-100 flex items-center gap-2">
+            <span>🧭</span>
+            <span>Compilateur de Contexte Topologique &amp; Moteur Différentiel</span>
+          </h2>
+          <p class="text-xs text-slate-400">Radar des méta-axes (K &lt;= 3), dérive longitudinale (t1 -&gt; t2) et ponts d'isomorphisme — 0 Mo VRAM (lecture seule CPU).</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="text" id="compiler-branch-input" placeholder="Branche (ex: IA_et_LLM_Local/RAG)" class="bg-cyber-900 border border-cyber-700 text-slate-200 text-xs rounded-lg px-3 py-1.5 w-52 focus:border-cyber-cyan outline-none">
+          <input type="text" id="compiler-query-input" placeholder="Requête de projection..." class="bg-cyber-900 border border-cyber-700 text-slate-200 text-xs rounded-lg px-3 py-1.5 w-60 focus:border-cyber-cyan outline-none">
+          <button id="btn-compiler-refresh" class="btn-cyber-action px-3 py-1.5 rounded-lg text-xs font-medium">🔄 Compiler (CPU)</button>
+          <button id="btn-compiler-capture-snapshot" class="btn-cyber-primary px-3 py-1.5 rounded-lg text-xs font-medium">📸 Capturer Snapshot</button>
+        </div>
+      </div>
+
+      <!-- Sous-vue 1 : Radar des Méta-Axes (K <= 3) -->
+      <div class="cyber-card p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-cyber-700 pb-2">
+          <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <span>🎯</span>
+            <span>1. Radar des Méta-Axes Actifs (Plafond K &lt;= 3)</span>
+          </h3>
+          <div id="compiler-radar-summary" class="text-xs font-mono text-slate-400">Chargement du cadre cognitif...</div>
+        </div>
+        <div id="compiler-radar-container" class="grid grid-cols-1 md:grid-cols-3 gap-4"></div>
+      </div>
+
+      <!-- Sous-vue 2 : Timeline d'Actualisation (Delta P t1 -> t2) -->
+      <div class="cyber-card p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-cyber-700 pb-2">
+          <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <span>📈</span>
+            <span>2. Timeline d'Actualisation (ΔP t1 → t2 sur tree_snapshots)</span>
+          </h3>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <label for="compiler-t1-select" class="text-slate-400 font-mono">t1 :</label>
+            <select id="compiler-t1-select" class="bg-cyber-900 border border-cyber-700 text-slate-200 rounded px-2.5 py-1 outline-none focus:border-cyber-cyan">
+              <option value="">Aucun snapshot</option>
+            </select>
+            <label for="compiler-t2-select" class="text-slate-400 font-mono">t2 :</label>
+            <select id="compiler-t2-select" class="bg-cyber-900 border border-cyber-700 text-slate-200 rounded px-2.5 py-1 outline-none focus:border-cyber-cyan">
+              <option value="">Aucun snapshot</option>
+            </select>
+            <button id="btn-compiler-compare" class="btn-cyber-ghost px-3 py-1 rounded text-xs">Comparer ΔP</button>
+          </div>
+        </div>
+        <div id="compiler-delta-container" class="space-y-3"></div>
+      </div>
+
+      <!-- Sous-vue 3 : Ponts d'Isomorphisme & Coutures Ouvertes -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="cyber-card p-4 space-y-3">
+          <div class="flex items-center justify-between border-b border-cyber-700 pb-2">
+            <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <span>🌉</span>
+              <span>3a. Ponts d'Isomorphisme Inter-Branches</span>
+            </h3>
+            <span class="text-[11px] font-mono text-slate-400">Top-3 différentiel</span>
+          </div>
+          <div id="compiler-iso-container" class="space-y-2.5"></div>
+        </div>
+
+        <div class="cyber-card p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-cyber-700 pb-2">
+            <h3 class="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <span>⚡</span>
+              <span>3b. Coutures &amp; Dissonances (seams_log)</span>
+            </h3>
+            <select id="compiler-seams-status-filter" class="bg-cyber-900 border border-cyber-700 text-slate-200 text-xs rounded px-2 py-1 outline-none focus:border-cyber-cyan">
+              <option value="open" selected>Ouvertes (open)</option>
+              <option value="acknowledged">Reconnues (acknowledged)</option>
+              <option value="resolved">Résolues (resolved)</option>
+              <option value="">Toutes</option>
+            </select>
+          </div>
+          <div id="compiler-seams-container" class="space-y-2.5"></div>
+        </div>
       </div>
     </section>
 

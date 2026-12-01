@@ -269,3 +269,39 @@ body {
   background: rgba(56, 189, 248, 0.06);
 }
 
+/* Compilateur Topologique v2 (Étape 2 - S4_T02) */
+.compiler-axis-card {
+  background: rgba(13, 19, 34, 0.85);
+  border: 1px solid #1e293b;
+  border-radius: 0.65rem;
+  padding: 0.9rem;
+}
+
+.compiler-polarity-track {
+  position: relative;
+  height: 0.45rem;
+  background: #1e293b;
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.compiler-polarity-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 9999px;
+}
+
+.variance-low {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.variance-medium {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.variance-high {
+  border-color: rgba(244, 63, 94, 0.65);
+}
+
+

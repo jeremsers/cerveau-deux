@@ -772,6 +772,46 @@ def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
 
     s5_ok = bool(pivot_reflected and manual_preserved and idempotent_ok and privacy_leaks == 0)
 
+    # Contrôle S4_T02 : API `/api/v2/compiler/*` (sécurité 401/403, contrat app.js, 0 XSS, latence < 60 ms)
+    import time
+
+    import numpy as np
+    from fastapi.testclient import TestClient
+
+    prev_vault_root = settings.VAULT_ROOT
+    with tempfile.TemporaryDirectory(prefix="exo_s4_api_") as tmp_api:
+        tmp_vault = Path(tmp_api) / "Vault_Data"
+        tmp_vault.mkdir(parents=True, exist_ok=True)
+        settings.VAULT_ROOT = tmp_vault
+        try:
+            SQLiteTopologyGraph(db_path=settings.SQLITE_DB_PATH, read_only=False)
+            from src.api.server import app as fastapi_app
+
+            client = TestClient(fastapi_app, base_url="http://127.0.0.1")
+            c401 = client.post("/api/v2/compiler/snapshots", json={"trigger_type": "manual"}).status_code == 401
+            c403 = client.get("/api/v2/compiler/frame", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+            c200 = client.get("/api/v2/compiler/frame").status_code == 200
+            lat_api: List[float] = []
+            for _ in range(20):
+                t0 = time.perf_counter()
+                client.get("/api/v2/compiler/frame?branch=IA_et_LLM_Local/RAG&query=architecture")
+                lat_api.append((time.perf_counter() - t0) * 1000.0)
+            api_p50 = float(np.percentile(lat_api, 50))
+            api_p95 = float(np.percentile(lat_api, 95))
+            openapi_paths = set(fastapi_app.openapi()["paths"].keys())
+        finally:
+            settings.VAULT_ROOT = prev_vault_root
+
+    app_js_text = (_REPO_ROOT / "src" / "web_gui" / "app.js").read_text(encoding="utf-8")
+    js_v10 = app_js_text[app_js_text.index("// VUE 10 : COMPILATEUR TOPOLOGIQUE") :]
+    js_paths = set(re.findall(r"/api/v2/compiler/[a-zA-Z0-9_/-]+", js_v10))
+    contracts_ok = all(
+        ("/api/v2/compiler/seams/{seam_id}" in openapi_paths if p.endswith("/seams/") else p in openapi_paths)
+        for p in js_paths
+    )
+    zero_xss = "onclick=" not in js_v10.lower()
+    api_ok = bool(c401 and c403 and c200 and contracts_ok and zero_xss and api_p95 < 60.0)
+
     checks = [
         GateCheck(
             name="Sonde 5 — Anti-hystérésis `Profil_Cognitif.md` (`S4_T01`)",
@@ -783,10 +823,13 @@ def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=s5_ok,
         ),
         GateCheck(
-            name="API `/api/v2/compiler/*`, sécurité & contrat `app.js` (hook S4_T02)",
+            name="API `/api/v2/compiler/*`, sécurité & contrat `app.js` (`S4_T02`)",
             target="403 cross-site / 401 / 0 XSS / p95 < 60 ms",
-            measured="PENDING (en attente S4_T02)",
-            passed=False,
+            measured=(
+                f"401={c401}, 403={c403}, contrats={contracts_ok}, "
+                f"0_XSS={zero_xss}, p50={api_p50:.2f} ms / p95={api_p95:.2f} ms"
+            ),
+            passed=api_ok,
         ),
         GateCheck(
             name="Harnais complet 5 Sondes, OFAT 7 params & 3 Grilles 2D (hook S4_T03)",
@@ -803,7 +846,15 @@ def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "idempotent": idempotent_ok,
             "privacy_leaks": privacy_leaks,
         },
-        "api_web_gui": {"status": "pending_S4_T02"},
+        "api_web_gui": {
+            "passed": api_ok,
+            "http_401_no_token": c401,
+            "http_403_cross_site": c403,
+            "contracts_ok": contracts_ok,
+            "zero_xss": zero_xss,
+            "p50_ms": round(api_p50, 3),
+            "p95_ms": round(api_p95, 3),
+        },
         "audit_harness": {"status": "pending_S4_T03"},
     }
     return checks, details
@@ -898,6 +949,8 @@ SPRINT_SPECS: Dict[int, SprintAuditSpec] = {
             "apps/exocortex",
             "scripts/check_boundaries.py",
             "scripts/run_sprint_audit.py",
+            "src/api/compiler_routes.py",
+            "src/api/server.py",
             "src/consolidators/socratic_engine.py",
             "src/consolidators/drive_compiler.py",
             "src/mcp/exocortex_mcp_server.py",

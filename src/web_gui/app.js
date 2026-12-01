@@ -335,6 +335,9 @@ function loadViewData(viewName) {
     case "ideas":
       loadIdeasView();
       break;
+    case "compiler":
+      loadCompilerView();
+      break;
   }
 }
 
@@ -2188,7 +2191,294 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // 9. Démarrage Vue par Défaut
+  // 9. Écouteurs Vue 10 : Compilateur Topologique & Coutures (S4_T02)
+  document.getElementById("btn-compiler-refresh")?.addEventListener("click", () => loadCompilerFrame());
+  document.getElementById("btn-compiler-compare")?.addEventListener("click", () => loadCompilerDeltaAndIsomorphisms());
+  document.getElementById("compiler-seams-status-filter")?.addEventListener("change", () => loadCompilerSeams());
+  document.getElementById("btn-compiler-capture-snapshot")?.addEventListener("click", async () => {
+    try {
+      const snap = await apiPost("/api/v2/compiler/snapshots", { trigger_type: "manual", notes: "Capture manuelle Web GUI" });
+      showToast(`Snapshot CPU ${snap.snapshot_id} capturé (${snap.node_count} nœuds).`, "success");
+      await loadCompilerSnapshotsAndDelta();
+    } catch (err) {
+      showToast(`Échec capture snapshot : ${err.message}`, "error");
+    }
+  });
+
+  // 10. Démarrage Vue par Défaut
   switchView("timeline");
 });
+
+// =============================================================================
+// VUE 10 : COMPILATEUR TOPOLOGIQUE, RADAR K<=3, DELTA & ISOMORPHISMES (S4_T02)
+// =============================================================================
+
+async function loadCompilerView() {
+  await Promise.all([
+    loadCompilerFrame(),
+    loadCompilerSnapshotsAndDelta(),
+    loadCompilerSeams(),
+  ]);
+}
+
+function _varianceBandClass(variance) {
+  const v = Number(variance || 0);
+  if (v >= 0.25) return { card: "variance-high", badge: "bg-rose-500/20 text-rose-300", label: "tension forte" };
+  if (v >= 0.12) return { card: "variance-medium", badge: "bg-amber-500/20 text-amber-300", label: "variance modérée" };
+  return { card: "variance-low", badge: "bg-emerald-500/20 text-emerald-300", label: "cohésif" };
+}
+
+async function loadCompilerFrame() {
+  const summaryEl = document.getElementById("compiler-radar-summary");
+  const container = document.getElementById("compiler-radar-container");
+  if (!container) return;
+
+  const branch = (document.getElementById("compiler-branch-input")?.value || "").trim();
+  const query = (document.getElementById("compiler-query-input")?.value || "").trim();
+  const qs = new URLSearchParams();
+  if (branch) qs.set("branch", branch);
+  if (query) qs.set("query", query);
+  const url = `/api/v2/compiler/frame${qs.toString() ? `?${qs.toString()}` : ""}`;
+
+  try {
+    const frame = await apiGet(url);
+    const posture = frame.differential?.posture || "synthese_nuancee";
+    if (summaryEl) {
+      summaryEl.textContent = `Branche: ${frame.active_branch} | K=${frame.budget_k} | I_eff=${Number(frame.i_eff).toFixed(2)} | Posture: ${posture}${frame.hot_dissonance ? " | DISSONANCE À CHAUD" : ""}`;
+    }
+
+    const axes = Array.isArray(frame.active_axes) ? frame.active_axes : [];
+    if (!axes.length) {
+      container.innerHTML = `<div class="col-span-3 text-xs text-slate-400 italic py-4">Aucun axe actif exposé pour cette requête (état initial propre).</div>`;
+      return;
+    }
+
+    container.innerHTML = "";
+    axes.forEach((ax) => {
+      const band = _varianceBandClass(ax.variance);
+      const muPct = Math.round(((Math.max(-1, Math.min(1, Number(ax.mu || 0))) + 1) / 2) * 100);
+      const children = Array.isArray(ax.children) ? ax.children : [];
+
+      const card = document.createElement("div");
+      card.className = `compiler-axis-card ${band.card} space-y-2.5`;
+      card.innerHTML = `
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold text-slate-100 font-mono">${esc(ax.axis_id)}</div>
+            <div class="text-[11px] text-slate-400">Niveau ${esc(ax.level)} | Δθ=${esc(Number(ax.delta_theta || 0).toFixed(2))}</div>
+          </div>
+          <span class="text-[10px] font-mono px-2 py-0.5 rounded ${band.badge}">${esc(band.label)} (σ²=${esc(Number(ax.variance || 0).toFixed(2))})</span>
+        </div>
+        <div class="space-y-1">
+          <div class="flex justify-between text-[10px] font-mono text-slate-400">
+            <span>-1.0</span>
+            <span class="text-cyber-cyan font-semibold">μ=${esc(Number(ax.mu || 0).toFixed(2))}</span>
+            <span>+1.0</span>
+          </div>
+          <div class="compiler-polarity-track">
+            <div class="compiler-polarity-fill bg-cyber-cyan" style="left: ${Math.min(50, muPct)}%; width: ${Math.max(4, Math.abs(muPct - 50))}%;"></div>
+          </div>
+        </div>
+      `;
+
+      if (children.length > 0) {
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "btn-cyber-ghost px-2 py-1 rounded text-[11px] w-full text-left";
+        toggleBtn.textContent = `▾ Déplier ${children.length} sous-axe(s)`;
+        const childBox = document.createElement("div");
+        childBox.className = "space-y-1.5 pt-1 border-t border-cyber-700/60";
+        children.forEach((ch) => {
+          const row = document.createElement("div");
+          row.className = "flex items-center justify-between text-[11px] font-mono text-slate-300";
+          row.innerHTML = `<span>• ${esc(ch.axis_id)}</span><span class="text-cyber-cyan">μ=${esc(Number(ch.mu || 0).toFixed(2))}</span>`;
+          childBox.appendChild(row);
+        });
+        toggleBtn.addEventListener("click", () => {
+          childBox.classList.toggle("hidden");
+        });
+        card.appendChild(toggleBtn);
+        card.appendChild(childBox);
+      }
+
+      container.appendChild(card);
+    });
+  } catch (err) {
+    container.innerHTML = `<div class="col-span-3 text-xs text-rose-300">Erreur chargement radar : ${esc(err.message)}</div>`;
+  }
+}
+
+async function loadCompilerSnapshotsAndDelta() {
+  const t1Sel = document.getElementById("compiler-t1-select");
+  const t2Sel = document.getElementById("compiler-t2-select");
+  const deltaEl = document.getElementById("compiler-delta-container");
+  const isoEl = document.getElementById("compiler-iso-container");
+
+  try {
+    const snapshots = await apiGet("/api/v2/compiler/snapshots");
+    if (t1Sel && t2Sel) {
+      t1Sel.innerHTML = "";
+      t2Sel.innerHTML = "";
+      if (!snapshots.length) {
+        t1Sel.innerHTML = `<option value="">Aucun snapshot encore créé</option>`;
+        t2Sel.innerHTML = `<option value="">Aucun snapshot encore créé</option>`;
+      } else {
+        snapshots.forEach((s) => {
+          const label = `${s.snapshot_id} (${String(s.created_at || "").slice(0, 10)} • ${s.trigger_type})`;
+          const opt1 = document.createElement("option");
+          opt1.value = s.snapshot_id;
+          opt1.textContent = label;
+          const opt2 = opt1.cloneNode(true);
+          t1Sel.appendChild(opt1);
+          t2Sel.appendChild(opt2);
+        });
+        t2Sel.value = snapshots[0].snapshot_id;
+        t1Sel.value = snapshots.length >= 2 ? snapshots[1].snapshot_id : snapshots[0].snapshot_id;
+      }
+    }
+
+    if (snapshots.length < 2) {
+      if (deltaEl) {
+        deltaEl.innerHTML = `<div class="text-xs text-slate-400 italic py-2">Aucun snapshot encore créé (ou un seul disponible). Capturez au moins deux snapshots pour afficher la timeline ΔP t1 → t2.</div>`;
+      }
+      if (isoEl) {
+        isoEl.innerHTML = `<div class="text-xs text-slate-400 italic py-2">Aucun pont d'isomorphisme disponible sans paire de snapshots.</div>`;
+      }
+      return;
+    }
+
+    await loadCompilerDeltaAndIsomorphisms();
+  } catch (err) {
+    if (deltaEl) deltaEl.innerHTML = `<div class="text-xs text-rose-300">Erreur chargement snapshots : ${esc(err.message)}</div>`;
+  }
+}
+
+async function loadCompilerDeltaAndIsomorphisms() {
+  const t1 = document.getElementById("compiler-t1-select")?.value || "";
+  const t2 = document.getElementById("compiler-t2-select")?.value || "";
+  const deltaEl = document.getElementById("compiler-delta-container");
+  const isoEl = document.getElementById("compiler-iso-container");
+
+  const qs = new URLSearchParams();
+  if (t1) qs.set("t1", t1);
+  if (t2) qs.set("t2", t2);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+  try {
+    const [report, isos] = await Promise.all([
+      apiGet(`/api/v2/compiler/delta${suffix}`),
+      apiGet(`/api/v2/compiler/isomorphisms${suffix}`),
+    ]);
+
+    if (deltaEl) {
+      const drifted = Array.isArray(report.drifted_branches) ? report.drifted_branches : [];
+      const emerged = Array.isArray(report.emerged_branches) ? report.emerged_branches : [];
+      const dormant = Array.isArray(report.dormant_branches) ? report.dormant_branches : [];
+
+      if (!drifted.length && !emerged.length && !dormant.length) {
+        deltaEl.innerHTML = `<div class="text-xs text-slate-400 italic py-2">Aucune déformation significative détectée entre ${esc(report.snapshot_t1 || "t1")} et ${esc(report.snapshot_t2 || "t2")}.</div>`;
+      } else {
+        const rowsHtml = drifted
+          .map(
+            (b) => `
+              <div class="p-3 rounded-lg bg-cyber-900/70 border border-cyber-700/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <span class="font-mono font-semibold text-cyber-cyan">${esc(b.node_path)}</span>
+                  <span class="text-slate-400 ml-2">axe principal : ${esc(b.primary_shifted_axis || "—")}</span>
+                </div>
+                <div class="font-mono text-[11px] flex items-center gap-3">
+                  <span class="text-amber-300">‖Δ‖=${esc(Number(b.branch_drift_norm || 0).toFixed(2))}</span>
+                  <span class="text-slate-300">cos=${esc(Number(b.cosine_stability || 1).toFixed(2))}</span>
+                  <span class="text-slate-400">Δcroyances=${esc(b.belief_count_delta)}</span>
+                </div>
+              </div>
+            `
+          )
+          .join("");
+        const badges = [];
+        if (emerged.length) badges.push(`<span class="text-[11px] font-mono text-emerald-300">Émergentes : ${esc(emerged.join(", "))}</span>`);
+        if (dormant.length) badges.push(`<span class="text-[11px] font-mono text-slate-400">Dormantes : ${esc(dormant.join(", "))}</span>`);
+        deltaEl.innerHTML = `${rowsHtml}${badges.length ? `<div class="flex flex-wrap gap-3 pt-1">${badges.join("")}</div>` : ""}`;
+      }
+    }
+
+    if (isoEl) {
+      const alerts = Array.isArray(isos) ? isos : [];
+      if (!alerts.length) {
+        isoEl.innerHTML = `<div class="text-xs text-slate-400 italic py-2">Aucun transfert par isomorphisme détecté sur cette paire de snapshots.</div>`;
+      } else {
+        isoEl.innerHTML = alerts
+          .map(
+            (a) => `
+              <div class="p-3 rounded-lg bg-cyber-900/70 border border-cyber-blue/40 space-y-1 text-xs">
+                <div class="flex items-center justify-between gap-2 font-mono">
+                  <span class="text-slate-100">${esc(a.source_branch)} → <span class="text-cyber-cyan">${esc(a.target_branch)}</span></span>
+                  <span class="px-2 py-0.5 rounded text-[10px] ${a.confidence === "high" ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}">${esc(a.confidence)} (${esc(Number(a.cosine_similarity || 0).toFixed(2))})</span>
+                </div>
+                <div class="text-[11px] text-slate-400 font-mono">Axe partagé : ${esc(a.shared_axis_id || "—")} | Preuves : ${esc((a.supporting_evidence_ids || []).join(", ") || "aucune")}</div>
+              </div>
+            `
+          )
+          .join("");
+      }
+    }
+  } catch (err) {
+    if (deltaEl) deltaEl.innerHTML = `<div class="text-xs text-rose-300">Erreur calcul delta : ${esc(err.message)}</div>`;
+  }
+}
+
+async function loadCompilerSeams() {
+  const container = document.getElementById("compiler-seams-container");
+  if (!container) return;
+  const statusVal = document.getElementById("compiler-seams-status-filter")?.value || "";
+  const url = statusVal ? `/api/v2/compiler/seams?status=${encodeURIComponent(statusVal)}` : "/api/v2/compiler/seams";
+
+  try {
+    const seams = await apiGet(url);
+    if (!Array.isArray(seams) || !seams.length) {
+      container.innerHTML = `<div class="text-xs text-slate-400 italic py-2">Aucune couture enregistrée pour ce filtre.</div>`;
+      return;
+    }
+
+    container.innerHTML = "";
+    seams.forEach((seam) => {
+      const card = document.createElement("div");
+      card.className = "p-3 rounded-lg bg-cyber-900/70 border border-cyber-700/80 space-y-2 text-xs";
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-mono font-semibold text-amber-300">${esc(seam.seam_type)}</span>
+          <span class="font-mono text-[11px] text-slate-400">${esc(seam.status)} | Δθ=${esc(Number(seam.delta_theta || 0).toFixed(2))}</span>
+        </div>
+        <div class="text-slate-200 font-mono text-[11px]">${esc(seam.source_branch)}${seam.target_branch ? ` → ${esc(seam.target_branch)}` : ""} (axe : ${esc(seam.axis_id || "—")})</div>
+      `;
+
+      const actions = document.createElement("div");
+      actions.className = "flex items-center gap-2";
+      [
+        { status: "acknowledged", label: "Reconnaître" },
+        { status: "resolved", label: "Résoudre" },
+      ].forEach((act) => {
+        if (seam.status === act.status) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-cyber-ghost px-2.5 py-1 rounded text-[11px]";
+        btn.textContent = act.label;
+        btn.addEventListener("click", async () => {
+          try {
+            await apiPatch(`/api/v2/compiler/seams/${encodeURIComponent(seam.seam_id)}`, { status: act.status });
+            showToast(`Couture ${seam.seam_id} passée à ${act.status}.`, "success");
+            await loadCompilerSeams();
+          } catch (err) {
+            showToast(`Erreur mise à jour couture : ${err.message}`, "error");
+          }
+        });
+        actions.appendChild(btn);
+      });
+      if (actions.childElementCount > 0) card.appendChild(actions);
+      container.appendChild(card);
+    });
+  } catch (err) {
+    container.innerHTML = `<div class="text-xs text-rose-300">Erreur chargement coutures : ${esc(err.message)}</div>`;
+  }
+}
 
