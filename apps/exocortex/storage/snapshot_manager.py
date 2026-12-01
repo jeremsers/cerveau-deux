@@ -112,6 +112,10 @@ class SnapshotManager:
             with self._db.get_ro_connection() as conn:
                 yield conn
             return
+        if hasattr(self._db, "connect_ro"):
+            with self._db.connect_ro() as conn:
+                yield conn
+            return
         if hasattr(self._db, "connect"):
             with self._db.connect() as conn:
                 yield conn
@@ -424,6 +428,112 @@ class SnapshotManager:
                 continue
             vectors[node_path] = unpack_vector_f32(row["centroid_bge_m3"])
         return vectors
+
+    def get_snapshot_nodes_with_vectors(
+        self,
+        snapshot_id: str,
+        exclude_topics: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]]:
+        """
+        Charge en une seule requête SQLite les métadonnées (`TreeNodeSnapshot`) et le
+        centroïde décompressé `float32[1024]` de chaque branche d'un snapshot, en filtrant
+        en amont `exclude_topics` (0 Mo VRAM).
+        """
+        exclude_set = {t.strip() for t in (exclude_topics or ()) if t and t.strip()}
+        with self._read_conn() as conn:
+            if not _table_exists(conn, "tree_snapshots"):
+                return {}
+            rows = conn.execute(
+                """
+                SELECT snapshot_id, node_level, node_path, centroid_bge_m3,
+                       polarity_map, belief_count, entity_count, cohesion_score
+                FROM tree_snapshots
+                WHERE snapshot_id = ?
+                ORDER BY node_level ASC, node_path ASC;
+                """,
+                (snapshot_id,),
+            ).fetchall()
+
+        nodes: Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]] = {}
+        for row in rows:
+            node_path = str(row["node_path"])
+            if _is_branch_excluded(node_path, exclude_set):
+                continue
+            raw_pol = row["polarity_map"]
+            pol_map = json.loads(raw_pol) if isinstance(raw_pol, str) else dict(raw_pol or {})
+            node = TreeNodeSnapshot(
+                snapshot_id=str(row["snapshot_id"]),
+                node_level=int(row["node_level"]),
+                node_path=node_path,
+                polarity_map=pol_map,
+                belief_count=int(row["belief_count"]),
+                entity_count=int(row["entity_count"]),
+                cohesion_score=float(row["cohesion_score"]),
+            )
+            nodes[node_path] = (node, unpack_vector_f32(row["centroid_bge_m3"]))
+        return nodes
+
+    def get_snapshot_pair_nodes_with_vectors(
+        self,
+        snapshot_t1_id: str,
+        snapshot_t2_id: str,
+        exclude_topics: Optional[Sequence[str]] = None,
+    ) -> Tuple[Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]], Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]]]:
+        """
+        Charge en une unique connexion/requête SQLite lecture seule les nœuds et centroïdes
+        de `snapshot_t1_id` et `snapshot_t2_id` (0 Mo VRAM, < 5 ms pour 50+ branches).
+        """
+        exclude_set = {t.strip() for t in (exclude_topics or ()) if t and t.strip()}
+        with self._read_conn() as conn:
+            prev_factory = conn.row_factory
+            conn.row_factory = None
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT snapshot_id, node_level, node_path, centroid_bge_m3,
+                           polarity_map, belief_count, entity_count, cohesion_score
+                    FROM tree_snapshots
+                    WHERE snapshot_id IN (?, ?);
+                    """,
+                    (snapshot_t1_id, snapshot_t2_id),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return {}, {}
+            finally:
+                conn.row_factory = prev_factory
+
+        nodes_t1: Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]] = {}
+        nodes_t2: Dict[str, Tuple[TreeNodeSnapshot, np.ndarray]] = {}
+        blob_cache: Dict[bytes, np.ndarray] = {}
+        pol_cache: Dict[str, Dict[str, Dict[str, float]]] = {}
+        for sid, nlevel, node_path, raw_blob, raw_pol, bcnt, ecnt, coh in rows:
+            if exclude_set and _is_branch_excluded(node_path, exclude_set):
+                continue
+            if isinstance(raw_pol, str):
+                pol_map = pol_cache.get(raw_pol)
+                if pol_map is None:
+                    pol_map = json.loads(raw_pol)
+                    pol_cache[raw_pol] = pol_map
+            else:
+                pol_map = dict(raw_pol or {})
+            node = TreeNodeSnapshot.model_construct(
+                snapshot_id=sid,
+                node_level=nlevel,
+                node_path=node_path,
+                polarity_map=pol_map,
+                belief_count=bcnt,
+                entity_count=ecnt,
+                cohesion_score=float(coh),
+            )
+            vec = blob_cache.get(raw_blob)
+            if vec is None:
+                vec = unpack_vector_f32(raw_blob)
+                blob_cache[raw_blob] = vec
+            if sid == snapshot_t1_id:
+                nodes_t1[node_path] = (node, vec)
+            if sid == snapshot_t2_id:
+                nodes_t2[node_path] = (node, vec)
+        return nodes_t1, nodes_t2
 
     def select_reference_snapshot(
         self,

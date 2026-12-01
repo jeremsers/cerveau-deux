@@ -3,7 +3,7 @@ ticket_id: "S3_T02"
 sprint: "sprint_03_moteur_differentiel_isomorphisme"
 epic: "Moteur Différentiel — Macro-Parallaxe"
 title: "Macro-parallaxe longitudinale (Delta P t1 -> t2 sur tree_snapshots)"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "L"
 depends_on:
@@ -62,10 +62,10 @@ def compute_macro_parallax(
 - **Herméticité tests :** exécuté sur snapshots synthétiques en `tmp_path` (`Vault_Data/` intact).
 
 ## 4. Critères d'Acceptation
-- [ ] Deux snapshots identiques renvoient `branch_drift_norm == 0.0`, `cosine_stability == 1.0`, `drifted_branches == []`.
-- [ ] Sur `temporal_pivots.jsonl`, les branches ayant subi un pivot implanté sont identifiées avec le bon signe $\Delta\mu_a$ et classées en tête de `drifted_branches`.
-- [ ] Les branches contrôles stables restent sous `min_drift_norm` (aucun faux positif dû au bruit mineur).
-- [ ] Les déformations majeures peuvent être consignées dans `seams_log` (`seam_type = 'macro_delta'`).
+- [x] Deux snapshots identiques renvoient `branch_drift_norm == 0.0`, `cosine_stability == 1.0`, `drifted_branches == []`.
+- [x] Sur `temporal_pivots.jsonl`, les branches ayant subi un pivot implanté sont identifiées avec le bon signe $\Delta\mu_a$ et classées en tête de `drifted_branches`.
+- [x] Les branches contrôles stables restent sous `min_drift_norm` (aucun faux positif dû au bruit mineur).
+- [x] Les déformations majeures peuvent être consignées dans `seams_log` (`seam_type = 'macro_delta'`).
 
 ## 5. Critères de Sortie pour l'Audit
 - **Sonde 3 (Précision / rappel du delta $t_1 \to t_2$) :** Précision $\ge 85\%$, Rappel $\ge 85\%$ ($F_1 \ge 0.85$) sur `temporal_pivots.jsonl`.

@@ -433,12 +433,15 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     """
     Sondes & benchmarks CPU Sprint 3 (`sprint_03_moteur_differentiel_isomorphisme`) :
     - Micro-parallaxe de session (active dès S3_T01 : stabilité, pivot, angles morts, < 1 ms CPU)
-    - Sonde 3 : Précision / rappel du delta longitudinal t1 -> t2 (hook prêt pour S3_T02)
+    - Sonde 3 : Précision / rappel / F1 du delta longitudinal t1 -> t2 (active dès S3_T02, 5 CRN + latence 50 branches < 10 ms)
     - Sonde 4 : Taux de faux positifs d'isomorphisme < 15 % (hook prêt pour S3_T03)
     - Latence bout-en-bout 7 étages < 50 ms & triage GBNF (hook prêt pour S3_T04)
     """
     import time
 
+    import numpy as np
+
+    from apps.exocortex.compiler import evaluate_sonde_3_macro_parallax
     from packages.cognitive_core import compute_micro_parallax
     from packages.schemas import AxisProjectionState, CompiledCognitiveFrame
 
@@ -465,6 +468,42 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     mp_ms = ((time.perf_counter() - t0) * 1000.0) / 100.0
     mp_ok = bool(mp.pivot_detected and "ax1" in mp.polarity_reversals and "ax_blind" in mp.blind_spots and mp_ms < 1.0)
 
+    s3_precisions: List[float] = []
+    s3_recalls: List[float] = []
+    s3_f1s: List[float] = []
+    s3_sign_accs: List[float] = []
+    s3_all_latencies_ms: List[float] = []
+    s3_leaks = 0
+    s3_traj_count = 0
+    s3_topo_ok = True
+    for seed in CRN_SEEDS:
+        r3 = evaluate_sonde_3_macro_parallax(seed=seed, min_drift_norm=0.15)
+        s3_precisions.append(float(r3["precision"]))
+        s3_recalls.append(float(r3["recall"]))
+        s3_f1s.append(float(r3["f1"]))
+        s3_sign_accs.append(float(r3["sign_accuracy"]))
+        s3_all_latencies_ms.extend(float(x) for x in r3["benchmark_50_branches"]["latencies_ms"])
+        s3_leaks += int(r3["privacy_leaks"])
+        s3_traj_count = int(r3["trajectory_count"])
+        s3_topo_ok = s3_topo_ok and bool(r3["topology_emerged_dormant_ok"])
+
+    min_p = float(np.min(s3_precisions))
+    min_r = float(np.min(s3_recalls))
+    min_f1 = float(np.min(s3_f1s))
+    min_sign = float(np.min(s3_sign_accs))
+    s3_p50 = float(np.percentile(s3_all_latencies_ms, 50))
+    s3_p95 = float(np.percentile(s3_all_latencies_ms, 95))
+    s3_ok = bool(
+        s3_traj_count >= 15
+        and s3_leaks == 0
+        and min_p >= 0.85
+        and min_r >= 0.85
+        and min_f1 >= 0.85
+        and min_sign >= 0.90
+        and s3_topo_ok
+        and s3_p95 < 10.0
+    )
+
     checks = [
         GateCheck(
             name="Micro-parallaxe de session (`S3_T01`, pivots & angles morts)",
@@ -473,10 +512,13 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=mp_ok,
         ),
         GateCheck(
-            name="Sonde 3 — Delta t1 -> t2 (hook S3_T02)",
-            target="P >= 85% / R >= 85% / F1 >= 0.85",
-            measured="PENDING (en attente S3_T02)",
-            passed=False,
+            name=f"Sonde 3 — Delta longitudinal t1 -> t2 ({s3_traj_count} traj. × 5 CRN)",
+            target="P>=85% / R>=85% / F1>=0.85 / 50 br < 10 ms",
+            measured=(
+                f"min P={min_p:.1%}, R={min_r:.1%}, F1={min_f1:.2f}, "
+                f"signe={min_sign:.1%}, p50={s3_p50:.2f} ms / p95={s3_p95:.2f} ms (fuites={s3_leaks})"
+            ),
+            passed=s3_ok,
         ),
         GateCheck(
             name="Sonde 4 — Faux positifs isomorphisme (hook S3_T03)",
@@ -499,7 +541,18 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "polarity_reversals": mp.polarity_reversals,
             "blind_spots": mp.blind_spots,
         },
-        "sonde_3": {"status": "pending_S3_T02"},
+        "sonde_3": {
+            "passed": s3_ok,
+            "trajectory_count": s3_traj_count,
+            "privacy_leaks": s3_leaks,
+            "min_precision": round(min_p, 4),
+            "min_recall": round(min_r, 4),
+            "min_f1": round(min_f1, 4),
+            "min_sign_accuracy": round(min_sign, 4),
+            "p50_50_branches_ms": round(s3_p50, 3),
+            "p95_50_branches_ms": round(s3_p95, 3),
+            "topology_emerged_dormant_ok": s3_topo_ok,
+        },
         "sonde_4": {"status": "pending_S3_T03"},
         "transmission_gbnf": {"status": "pending_S3_T04"},
     }

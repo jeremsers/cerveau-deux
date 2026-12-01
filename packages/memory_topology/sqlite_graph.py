@@ -455,17 +455,22 @@ class SQLiteTopologyGraph:
             self.ensure_schema()
 
     @contextmanager
+    def connect_ro(self) -> Generator[sqlite3.Connection, None, None]:
+        """Ouvre une connexion SQLite lecture seule rapide (sans réécriture WAL ni commit)."""
+        uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout=5000;")
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
     def connect(self) -> Generator[sqlite3.Connection, None, None]:
         if self.read_only:
-            uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=15.0)
-            conn.row_factory = sqlite3.Row
-            try:
-                conn.execute("PRAGMA busy_timeout=5000;")
-                conn.execute("PRAGMA foreign_keys=ON;")
+            with self.connect_ro() as conn:
                 yield conn
-            finally:
-                conn.close()
             return
 
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)

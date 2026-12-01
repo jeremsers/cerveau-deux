@@ -17,7 +17,7 @@ Doter le compilateur d'un véritable **Moteur Différentiel multi-échelle** et 
 | ID | Ticket | Dépendances | Statut |
 | :--- | :--- | :--- | :---: |
 | `S3_T01` | [Micro-parallaxe de session ($\Delta P_{\text{session}}$, pivots & angles morts)](tickets/S3_T01_micro_parallaxe_session.md) | `S2_T03`, `S2_T04` | `done` |
-| `S3_T02` | [Macro-parallaxe longitudinale ($\Delta P_{t_1 \to t_2}$ sur `tree_snapshots`)](tickets/S3_T02_macro_parallaxe_tree_snapshots.md) | `S1_T03`, `S2_T01` | `planned` |
+| `S3_T02` | [Macro-parallaxe longitudinale ($\Delta P_{t_1 \to t_2}$ sur `tree_snapshots`)](tickets/S3_T02_macro_parallaxe_tree_snapshots.md) | `S1_T03`, `S2_T01` | `done` |
 | `S3_T03` | [Transfert par isomorphisme inter-branches sur LanceDB CPU](tickets/S3_T03_transfert_isomorphisme_inter_branches.md) | `S3_T02` | `planned` |
 | `S3_T04` | [Projecteur de transmission & grammaires GBNF anti-troncature](tickets/S3_T04_projecteur_transmission_gbnf.md) | `S2_T04`, `S3_T01`, `S3_T02`, `S3_T03` | `planned` |
 
