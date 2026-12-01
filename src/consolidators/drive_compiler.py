@@ -15,14 +15,24 @@ import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from apps.exocortex.compiler import (
+    DEFAULT_EXOCORTEX_AXES,
+    IsomorphismAlert,
+    MacroParallaxReport,
+    compute_macro_parallax,
+    detect_cross_branch_isomorphisms,
+)
+from apps.exocortex.storage.snapshot_manager import SnapshotManager
+from packages.schemas import AxisProjectionState
 from src.config import normalize_to_macro_topic, settings
 from src.database.db_manager import DBManager
+from src.utils.atomic_io import atomic_write_text
 from src.utils.episodic_journal import public_journal_text
 from src.utils.markdown_io import parse_concept_file
 
@@ -31,6 +41,159 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 
 
 PRIVATE_TOPICS_LABEL = "Catégories privées (exclues de l'export)"
+DYNAMIC_SEAMS_START = "<!-- exo:section:derives_coutures:start -->"
+DYNAMIC_SEAMS_END = "<!-- exo:section:derives_coutures:end -->"
+_DYNAMIC_SEAMS_RE = re.compile(
+    rf"{re.escape(DYNAMIC_SEAMS_START)}.*?{re.escape(DYNAMIC_SEAMS_END)}",
+    re.DOTALL,
+)
+
+
+def _path_is_excluded(path: Optional[str], excluded_set: Set[str]) -> bool:
+    if not path or not excluded_set:
+        return False
+    clean = str(path).strip().strip("/")
+    if not clean:
+        return False
+    macro = clean.split("/", 1)[0].strip()
+    return (
+        macro in excluded_set
+        or normalize_to_macro_topic(macro) in excluded_set
+        or clean in excluded_set
+    )
+
+
+def render_active_seams_block(
+    macro_report: Optional[MacroParallaxReport],
+    isomorphisms: Sequence[IsomorphismAlert],
+    top_axes: Sequence[AxisProjectionState],
+    exclude_topics: Sequence[str],
+    max_items: int = 3,
+) -> str:
+    """
+    Rend en pur CPU (`0 Mo VRAM`) le bloc dynamique balisé anti-hystérésis :
+      `## [Dérives & Coutures Actives (Top-3)]`
+    Filtre strictement toute branche, axe lié ou isomorphisme appartenant à `exclude_topics`
+    (`DRIVE_EXCLUDED_TOPICS`) et borne à `max_items <= 3`.
+    """
+    excluded_set: Set[str] = {
+        normalize_to_macro_topic(t) for t in exclude_topics if t and str(t).strip()
+    } | {str(t).strip() for t in exclude_topics if t and str(t).strip()}
+    cap = max(1, min(int(max_items), 3))
+    axis_meta = {spec.axis_id: spec for spec in DEFAULT_EXOCORTEX_AXES}
+
+    lines: List[str] = [
+        DYNAMIC_SEAMS_START,
+        "## [Dérives & Coutures Actives (Top-3)]",
+        "",
+    ]
+
+    # 1. Dérives longitudinales t1 -> t2 (Top-3 branches publiques uniquement)
+    drifted_lines: List[str] = []
+    if macro_report is not None:
+        public_drifted = [
+            d for d in macro_report.drifted_branches
+            if not _path_is_excluded(d.node_path, excluded_set)
+        ]
+        # Privilégier les sous-branches (niveau 2) plus spécifiques avant les macro-branches (niveau 1)
+        public_drifted.sort(key=lambda d: (0 if d.node_level == 2 else 1, -d.branch_drift_norm, d.node_path))
+        for d in public_drifted[:cap]:
+            axis_txt = ""
+            if d.primary_shifted_axis:
+                d_mu = float(d.axis_polarity_deltas.get(d.primary_shifted_axis, 0.0))
+                axis_txt = f" | axe `{d.primary_shifted_axis}` ({d_mu:+.2f})"
+            drifted_lines.append(
+                f"- **Dérive `{d.node_path}`** ({d.snapshot_t1} -> {d.snapshot_t2}) : "
+                f"norme `{d.branch_drift_norm:.2f}`, stabilité cosinus `{d.cosine_stability:.2f}`{axis_txt}."
+            )
+
+    if drifted_lines:
+        lines.append("### Dérives longitudinales")
+        lines.extend(drifted_lines)
+        lines.append("")
+
+    # 2. Axes actifs en tension (K <= 3, hors axes liés à une catégorie privée)
+    axis_lines: List[str] = []
+    for ax in top_axes:
+        spec = axis_meta.get(ax.axis_id)
+        if spec is not None and _path_is_excluded(spec.linked_node, excluded_set):
+            continue
+        label = spec.short_label if spec is not None else ax.axis_id.replace("_", " ")
+        axis_lines.append(
+            f"- **Axe `{ax.axis_id}`** ({label}) : polarité `{ax.mu:+.2f}`, "
+            f"variance `{ax.variance:.2f}`, |Δθ|=`{abs(ax.delta_theta):.2f}`."
+        )
+        if len(axis_lines) >= cap:
+            break
+
+    if axis_lines:
+        lines.append("### Axes en tension (K <= 3)")
+        lines.extend(axis_lines)
+        lines.append("")
+
+    # 3. Transferts par isomorphisme inter-branches (Top-3 hors catégories privées)
+    iso_lines: List[str] = []
+    for alert in isomorphisms:
+        if _path_is_excluded(alert.source_branch, excluded_set) or _path_is_excluded(alert.target_branch, excluded_set):
+            continue
+        iso_lines.append(
+            f"- **Isomorphisme `{alert.source_branch}` -> `{alert.target_branch}`** : "
+            f"similarité `{alert.cosine_similarity:.2f}` (confiance `{alert.confidence}`)."
+        )
+        if len(iso_lines) >= cap:
+            break
+
+    if iso_lines:
+        lines.append("### Transferts par isomorphisme")
+        lines.extend(iso_lines)
+        lines.append("")
+
+    if not drifted_lines and not axis_lines and not iso_lines:
+        lines.append("_Aucune dérive ou couture active publique détectée sur la fenêtre courante._")
+        lines.append("")
+
+    lines.append(DYNAMIC_SEAMS_END)
+    return "\n".join(lines).strip()
+
+
+def update_cognitive_profile_seams_section(
+    profile_path: Path,
+    seams_block: str,
+) -> bool:
+    """
+    Insère ou met à jour de façon atomique et idempotente la section balisée
+    `<!-- exo:section:derives_coutures:start --> ... <!-- exo:section:derives_coutures:end -->`
+    dans `Profil_Cognitif.md` en préservant 100 % du contenu manuel hors balises à l'octet près.
+    Retourne `True` si le fichier a été modifié, `False` s'il était déjà identique.
+    """
+    block = seams_block.strip()
+    if not block.startswith(DYNAMIC_SEAMS_START):
+        block = f"{DYNAMIC_SEAMS_START}\n{block}"
+    if not block.endswith(DYNAMIC_SEAMS_END):
+        block = f"{block}\n{DYNAMIC_SEAMS_END}"
+
+    if profile_path.exists():
+        original = profile_path.read_text(encoding="utf-8")
+    else:
+        original = "# Profil Cognitif\n"
+
+    if _DYNAMIC_SEAMS_RE.search(original):
+        updated = _DYNAMIC_SEAMS_RE.sub(lambda _m: block, original, count=1)
+    else:
+        if not original or original.endswith("\n\n"):
+            sep = ""
+        elif original.endswith("\n"):
+            sep = "\n"
+        else:
+            sep = "\n\n"
+        updated = f"{original}{sep}{block}\n"
+
+    if profile_path.exists() and updated == original:
+        return False
+
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(profile_path, updated)
+    return True
 
 
 class DriveCompiler:
@@ -87,6 +250,60 @@ class DriveCompiler:
                 profil_text = f.read().strip()
         else:
             profil_text = "# Profil Cognitif\n\nProfil non encore initialisé."
+
+        # Étape 2 (S4_T01, anti-hystérésis, 0 Mo VRAM) : rafraîchir le bloc balisé
+        # [Dérives & Coutures Actives (Top-3)] si >= 2 tree_snapshots existent, sans toucher aux notes manuelles
+        try:
+            sm = SnapshotManager(db=self.db)
+            snaps = sm.list_snapshots(limit=52)
+            if len(snaps) >= 2:
+                latest_id = snaps[0].snapshot_id
+                ref_id = sm.select_reference_snapshot(latest_id, lookback_days=30)
+                if ref_id is not None:
+                    macro_report = compute_macro_parallax(
+                        snapshot_manager=sm,
+                        snapshot_t1_id=ref_id,
+                        snapshot_t2_id=latest_id,
+                        min_drift_norm=0.15,
+                        exclude_topics=sorted(self.excluded_topics),
+                    )
+                    isos: List[IsomorphismAlert] = []
+                    if macro_report.drifted_branches:
+                        import numpy as np
+
+                        cand_deltas = {
+                            p: np.asarray(d.delta_vector, dtype=np.float32)
+                            for p, d in macro_report.all_branch_deltas.items()
+                            if d.delta_vector is not None
+                        }
+                        isos = detect_cross_branch_isomorphisms(
+                            source_delta=macro_report.drifted_branches[0],
+                            candidate_branch_deltas=cand_deltas,
+                            lancedb_adapter=None,
+                            exclude_topics=sorted(self.excluded_topics),
+                            max_alerts=3,
+                        )
+                    seams_block = render_active_seams_block(
+                        macro_report=macro_report,
+                        isomorphisms=isos,
+                        top_axes=(),
+                        exclude_topics=sorted(self.excluded_topics),
+                        max_items=3,
+                    )
+                    if settings.PROFIL_COGNITIF_PATH.exists():
+                        update_cognitive_profile_seams_section(settings.PROFIL_COGNITIF_PATH, seams_block)
+                        profil_text = settings.PROFIL_COGNITIF_PATH.read_text(encoding="utf-8").strip()
+                    else:
+                        profil_text = f"{profil_text}\n\n{seams_block}"
+        except Exception as exc:
+            logger.warning("Bloc dynamique dérives/coutures non compilé : %s", exc)
+
+        # Défense en profondeur : toute ligne du bloc dynamique citant une catégorie privée est purgée
+        if _DYNAMIC_SEAMS_RE.search(profil_text):
+            profil_text = _DYNAMIC_SEAMS_RE.sub(
+                lambda m: self._redact_journal(m.group(0)),
+                profil_text,
+            )
 
         taxonomie_text = ""
         # v0.6.1 : rendu depuis la base, sans le niveau 2 des catégories exclues ni le journal des fusions

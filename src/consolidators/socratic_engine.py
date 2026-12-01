@@ -17,11 +17,14 @@ from __future__ import annotations
 import logging
 import math
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
-from src.config import settings, stem_token
+from apps.exocortex.compiler import ExocortexContextCompiler
+from apps.exocortex.storage.snapshot_manager import SnapshotManager
+from packages.schemas import CompiledCognitiveFrame
+from src.config import normalize_to_macro_topic, settings, stem_token
 from src.consolidators.social_semantics import STOPWORDS, words_of
 from src.database.db_manager import DBManager
 from src.llm.ollama_client import llm_client
@@ -120,26 +123,137 @@ def gather_past_context(db: DBManager, idea: str, min_age_months: Optional[int] 
     return {"cutoff": cutoff[:10], "items": items}
 
 
-def challenge_idea(db: DBManager, idea: str, min_age_months: Optional[int] = None, graph_rag: Any = None,
-                   now: Optional[datetime] = None, exclude_topics: Iterable[str] = ()) -> Dict[str, Any]:
+def build_socratic_differential_context(
+    idea_text: str,
+    compiler: Optional[ExocortexContextCompiler] = None,
+    snapshot_manager: Optional[SnapshotManager] = None,
+    exclude_topics: Optional[Sequence[str]] = None,
+    db: Optional[DBManager] = None,
+    now: Optional[datetime] = None,
+    previous_frame: Optional[CompiledCognitiveFrame] = None,
+) -> Tuple[CompiledCognitiveFrame, str]:
     """
-    Contre-arguments de « vous d'il y a un an » face à une idée. L'appelant tient la session VRAM
-    (verrou interactif) ; sans modèle, seul le contexte est renvoyé avec un message d'erreur.
+    Construit en pur CPU (`0 Mo VRAM`) le contexte différentiel pour `challenge_idea` v2 :
+    - Compile la requête via `ExocortexContextCompiler` (`K <= 3`, intégrale duale, micro/macro
+      parallaxe, transfert par isomorphisme).
+    - Repli propre si aucun `tree_snapshots` n'existe encore (premier démarrage).
+    - Applique strictement `exclude_topics` sur toutes les branches, preuves et isomorphismes.
+    - Expose explicitement dans l'en-tête l'axe en tension, `|Delta theta|`, le `belief_id`
+      historique à t1 et les éventuels isomorphismes détectés.
+    """
+    excluded_norm = sorted(
+        {normalize_to_macro_topic(t) for t in (exclude_topics or ()) if t and str(t).strip()}
+        | {str(t).strip() for t in (exclude_topics or ()) if t and str(t).strip()}
+    )
+    active_compiler = compiler or ExocortexContextCompiler(db=db)
+    active_sm = snapshot_manager
+    if active_sm is None and (db is not None or active_compiler.db is not None):
+        active_sm = SnapshotManager(db=db or active_compiler.db, embedder=active_compiler.embedder)
+
+    frame, rendered_header, meta = active_compiler.compile_text(
+        query_text=idea_text or "",
+        snapshot_manager=active_sm,
+        previous_frame=previous_frame,
+        exclude_topics=excluded_norm,
+        now=now,
+    )
+
+    # Synthèse chirurgicale pour l'avocat du diable v2 (axe en tension, |Δθ|, belief_id t1, isomorphismes)
+    socratic_lines: List[str] = [rendered_header] if rendered_header else []
+    surgical_lines: List[str] = []
+
+    if frame.active_axes:
+        primary_ax = max(frame.active_axes, key=lambda a: (abs(a.delta_theta), abs(a.mu)))
+        surgical_lines.append(
+            f"- Axe en tension prioritaire : {primary_ax.axis_id} "
+            f"(|Delta theta|={abs(primary_ax.delta_theta):.2f}, mu={primary_ax.mu:+.2f})."
+        )
+
+    beliefs_used = list(meta.get("beliefs_used") or [])
+    if frame.evidence_belief_ids:
+        first_bid = frame.evidence_belief_ids[0]
+        match_b = next((b for b in beliefs_used if b.get("belief_id") == first_bid), None)
+        if match_b is not None:
+            t1_date = match_b.get("first_seen") or "t1"
+            surgical_lines.append(
+                f"- Croyance historique t1 : belief_id={first_bid} ({t1_date}, stance={match_b.get('stance', 'pour')})."
+            )
+        else:
+            surgical_lines.append(f"- Croyance historique t1 : belief_id={first_bid}.")
+
+    isos = list(frame.differential.get("isomorphisms") or [])[:3]
+    for iso in isos:
+        surgical_lines.append(
+            f"- Isomorphisme actif : {iso.get('source_branch')} -> {iso.get('target_branch')} "
+            f"(cos={float(iso.get('cosine_similarity', 0.0)):.2f}, confiance={iso.get('confidence', 'medium')})."
+        )
+
+    if surgical_lines:
+        socratic_lines.append("[ANCRAGES SOCRATIQUES V2]")
+        socratic_lines.extend(surgical_lines)
+
+    return frame, "\n".join(socratic_lines).strip()
+
+
+def challenge_idea(
+    db: DBManager,
+    idea: str,
+    min_age_months: Optional[int] = None,
+    graph_rag: Any = None,
+    now: Optional[datetime] = None,
+    exclude_topics: Iterable[str] = (),
+    compiler: Optional[ExocortexContextCompiler] = None,
+    snapshot_manager: Optional[SnapshotManager] = None,
+    include_differential: bool = True,
+) -> Dict[str, Any]:
+    """
+    Contre-arguments de « vous d'il y a un an » face à une idée (v2 différentielle CPU + LLM aval).
+    L'appelant tient la session VRAM (verrou interactif) ; sans modèle, le contexte passé et
+    l'en-tête différentiel pur CPU (`0 Mo VRAM`) sont renvoyés avec un message d'erreur explicite.
     """
     idea = (idea or "").strip()
-    context = gather_past_context(db, idea, min_age_months, now=now, graph_rag=graph_rag, exclude_topics=exclude_topics)
-    result: Dict[str, Any] = {"idea": idea, "cutoff": context["cutoff"], "context": context["items"], "challenge": None,
-                              "model": settings.MODEL_HEAVY_SYNTHESIS, "error": None}
+    excluded_list = list(exclude_topics or ())
+    context = gather_past_context(db, idea, min_age_months, now=now, graph_rag=graph_rag, exclude_topics=excluded_list)
+    result: Dict[str, Any] = {
+        "idea": idea,
+        "cutoff": context["cutoff"],
+        "context": context["items"],
+        "challenge": None,
+        "differential_frame": None,
+        "differential_header": "",
+        "model": settings.MODEL_HEAVY_SYNTHESIS,
+        "error": None,
+    }
+
+    if include_differential:
+        try:
+            diff_frame, diff_header = build_socratic_differential_context(
+                idea_text=idea,
+                compiler=compiler,
+                snapshot_manager=snapshot_manager,
+                exclude_topics=excluded_list,
+                db=db,
+                now=now,
+            )
+            result["differential_frame"] = diff_frame.model_dump(mode="json")
+            result["differential_header"] = diff_header
+        except Exception as exc:
+            logger.warning("Contexte différentiel CPU indisponible pour challenge_idea : %s", exc)
+
     if not context["items"]:
         result["error"] = "Aucun extrait de votre passé ne se rapporte à cette idée."
         return result
     if not llm_client.is_alive():
         result["error"] = "Modèle local indisponible : seuls les extraits du passé sont renvoyés."
         return result
+
     block = "\n\n".join(
         f"[{it['label']}] ({it['kind']}{', ' + it['date'] if it['date'] else ''}){' ' + it['title'] + ' :' if it.get('title') else ''}\n{it['text']}"
         for it in context["items"]
     )
+    if result["differential_header"]:
+        block = f"{result['differential_header']}\n\n{block}"
+
     try:
         challenge = llm_client.generate_structured(
             prompt=PROMPT_CHALLENGE_USER.format(idea=idea[:4000], context_block=block),

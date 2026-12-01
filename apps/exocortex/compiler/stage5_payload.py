@@ -30,10 +30,12 @@ from apps.exocortex.compiler.stage4_seams import evaluate_exocortex_seams
 from apps.exocortex.compiler.stage6_differential import (
     BranchMacroDelta,
     IsomorphismAlert,
+    compute_macro_parallax,
     detect_cross_branch_isomorphisms,
     evaluate_exocortex_micro_parallax,
 )
 from apps.exocortex.storage.lancedb_adapter import LanceDBAdapter
+from apps.exocortex.storage.snapshot_manager import SnapshotManager
 from packages.cognitive_core.bipolar_projection import BipolarProjector
 from packages.cognitive_core.pipeline_stages import (
     CognitiveLoadSignals,
@@ -55,7 +57,12 @@ from packages.llm_runtime.prompt_guards import (
     compute_additive_token_budget,
     split_thought_and_reply,
 )
-from packages.memory_topology.embedding_bridge import BGE_M3_DIM, l2_normalize
+from packages.memory_topology.embedding_bridge import (
+    BGE_M3_DIM,
+    DeterministicMockBridge,
+    EmbeddingBridge,
+    l2_normalize,
+)
 from packages.schemas.contracts import CompiledCognitiveFrame, CompilerHyperparams
 
 
@@ -291,6 +298,200 @@ def compile_exocortex_context(
         "gbnf_grammar": gbnf_grammar,
     }
     return frame, rendered, meta
+
+
+class ExocortexContextCompiler:
+    """
+    Façade opérationnelle pur CPU (`0 Mo VRAM`) du Compilateur de Contexte Topologique
+    consommée par `socratic_engine.py`, `drive_compiler.py` et l'API FastAPI `/api/v2/compiler/*`.
+    """
+
+    def __init__(
+        self,
+        db: Any = None,
+        embedder: Optional[EmbeddingBridge] = None,
+        projector: Optional[BipolarProjector] = None,
+        lancedb_adapter: Optional[LanceDBAdapter] = None,
+        params: Optional[CompilerHyperparams] = None,
+        seed: int = 101,
+    ) -> None:
+        self.db = db
+        self.params = params or CompilerHyperparams()
+        self.embedder: EmbeddingBridge = embedder or DeterministicMockBridge(seed=seed)
+        self.projector: BipolarProjector = projector or build_exocortex_stage1_projector(
+            embedder=self.embedder,
+            kappa=self.params.kappa,
+            seed=seed,
+        )
+        self.lancedb_adapter = lancedb_adapter
+
+    def _load_public_beliefs(
+        self,
+        exclude_topics: Sequence[str],
+        now_dt: datetime,
+    ) -> Tuple[List[Dict[str, Any]], np.ndarray]:
+        excluded = {t.strip() for t in exclude_topics if t and t.strip()}
+        raw_rows: List[Dict[str, Any]] = []
+        if self.db is not None and hasattr(self.db, "get_beliefs"):
+            try:
+                raw_rows = list(self.db.get_beliefs(status=None))
+            except Exception:
+                raw_rows = []
+
+        beliefs: List[Dict[str, Any]] = []
+        statements: List[str] = []
+        for idx, row in enumerate(raw_rows):
+            macro = str(row.get("semantic_topic") or "").strip()
+            if not macro or macro == "A_Trier" or macro in excluded:
+                continue
+            sub = str(row.get("sub_topic") or "").strip() or None
+            branch = f"{macro}/{sub}" if sub else macro
+            if branch in excluded:
+                continue
+            stmt = str(row.get("statement") or "").strip()
+            if not stmt:
+                continue
+            raw_ts = row.get("last_seen") or row.get("first_seen")
+            try:
+                created_dt = (
+                    raw_ts
+                    if isinstance(raw_ts, datetime)
+                    else datetime.fromisoformat(str(raw_ts))
+                )
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+            except Exception:
+                created_dt = now_dt
+            if created_dt > now_dt:
+                created_dt = now_dt
+            bid = row.get("id")
+            beliefs.append(
+                {
+                    "belief_id": f"b_{bid}" if bid is not None else f"b_idx_{idx}",
+                    "macro_topic": macro,
+                    "sub_topic": sub,
+                    "created_at": created_dt,
+                    "frequency": max(1, int(row.get("mentions") or row.get("frequency") or 1)),
+                    "statement": stmt,
+                    "stance": str(row.get("stance") or "pour"),
+                    "status": str(row.get("status") or "active"),
+                    "first_seen": str(row.get("first_seen") or "")[:10],
+                }
+            )
+            statements.append(stmt)
+
+        if not statements:
+            return [], np.zeros((0, BGE_M3_DIM), dtype=np.float32)
+
+        vecs = self.embedder.embed_batch(statements)
+        return beliefs, vecs
+
+    def compile_text(
+        self,
+        query_text: str,
+        active_branch: Optional[str] = None,
+        snapshot_manager: Optional[SnapshotManager] = None,
+        previous_frame: Optional[CompiledCognitiveFrame] = None,
+        exclude_topics: Optional[Sequence[str]] = None,
+        load: Optional[CognitiveLoadSignals] = None,
+        satiety: Optional[SatietyState] = None,
+        now: Optional[datetime] = None,
+        persist_seams: bool = False,
+        render_options: Optional[TransmissionRenderOptions] = None,
+    ) -> Tuple[CompiledCognitiveFrame, str, Dict[str, Any]]:
+        """Compile un texte utilisateur sur les 7 étages CPU (`0 Mo VRAM`) avec repli sans snapshot."""
+        now_dt = now or datetime.now(timezone.utc)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+        excluded_list = list(exclude_topics or ())
+        excluded_set = {t.strip() for t in excluded_list if t and t.strip()}
+        q_vec = self.embedder.embed_one(query_text or "contexte cognitif")
+        beliefs, belief_vecs = self._load_public_beliefs(excluded_list, now_dt)
+
+        # Résolution de la branche active (hors catégories privées)
+        resolved_branch = (active_branch or "").strip()
+        if resolved_branch:
+            macro = resolved_branch.split("/", 1)[0].strip()
+            if macro in excluded_set or resolved_branch in excluded_set:
+                resolved_branch = ""
+        if not resolved_branch and beliefs:
+            # Choisir la branche de la croyance publique la plus proche de la requête
+            sims = belief_vecs @ q_vec
+            best_idx = int(np.argmax(sims))
+            b0 = beliefs[best_idx]
+            resolved_branch = f"{b0['macro_topic']}/{b0['sub_topic']}" if b0["sub_topic"] else b0["macro_topic"]
+        if not resolved_branch:
+            resolved_branch = "general"
+
+        # Extraction optionnelle de la macro-parallaxe t1 -> t2 (repli propre si < 2 snapshots)
+        macro_delta: Optional[BranchMacroDelta] = None
+        candidate_deltas: Dict[str, np.ndarray] = {}
+        macro_report = None
+        historical_mu_by_axis: Dict[str, float] = {}
+
+        if snapshot_manager is not None:
+            try:
+                snaps = snapshot_manager.list_snapshots(limit=52)
+                if len(snaps) >= 2:
+                    latest_id = snaps[0].snapshot_id
+                    ref_id = snapshot_manager.select_reference_snapshot(latest_id, lookback_days=30)
+                    if ref_id is not None:
+                        macro_report = compute_macro_parallax(
+                            snapshot_manager=snapshot_manager,
+                            snapshot_t1_id=ref_id,
+                            snapshot_t2_id=latest_id,
+                            min_drift_norm=0.15,
+                            exclude_topics=excluded_list,
+                        )
+                        if resolved_branch in macro_report.all_branch_deltas:
+                            macro_delta = macro_report.all_branch_deltas[resolved_branch]
+                        elif macro_report.drifted_branches:
+                            macro_delta = macro_report.drifted_branches[0]
+                            resolved_branch = macro_delta.node_path
+                        for bpath, d_obj in macro_report.all_branch_deltas.items():
+                            if d_obj.delta_vector is not None:
+                                candidate_deltas[bpath] = np.asarray(d_obj.delta_vector, dtype=np.float32)
+                        ref_tree = snapshot_manager.get_snapshot_tree(ref_id, exclude_topics=excluded_list)
+                        ref_node = ref_tree.get(resolved_branch)
+                        if ref_node is not None:
+                            historical_mu_by_axis = {
+                                aid: float(vals.get("mu", 0.0))
+                                for aid, vals in ref_node.polarity_map.items()
+                            }
+            except Exception:
+                macro_delta = None
+                candidate_deltas = {}
+
+        # Repli CPU sur les croyances projetées si aucun historique snapshot n'est présent
+        if not historical_mu_by_axis and belief_vecs.shape[0] > 0:
+            proj_mat = self.projector.project_batch(belief_vecs)
+            for idx, spec in enumerate(self.projector.axes):
+                historical_mu_by_axis[spec.axis_id] = round(float(np.mean(proj_mat[:, idx])), 6)
+
+        frame, rendered, meta = compile_exocortex_context(
+            query_vec=q_vec,
+            projector=self.projector,
+            active_branch=resolved_branch,
+            beliefs=beliefs,
+            belief_vectors=belief_vecs,
+            historical_mu_by_axis=historical_mu_by_axis,
+            now=now_dt,
+            previous_frame=previous_frame,
+            macro_delta=macro_delta,
+            candidate_branch_deltas=candidate_deltas,
+            lancedb_adapter=self.lancedb_adapter,
+            load=load or CognitiveLoadSignals(query_ambiguity=0.55, decision_stakes=0.70),
+            satiety=satiety,
+            exclude_topics=excluded_list,
+            params=self.params,
+            render_options=render_options,
+            db=self.db,
+            persist_seams=persist_seams,
+        )
+        meta["macro_report"] = macro_report
+        meta["beliefs_used"] = beliefs
+        return frame, rendered, meta
 
 
 # ==============================================================================

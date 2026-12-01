@@ -23,6 +23,7 @@ from apps.exocortex.compiler.stage4_seams import (
 )
 from apps.exocortex.compiler.stage5_payload import (
     CoherenceAuditFindingSchema,
+    ExocortexContextCompiler,
     KanbanTaskExtractionSchema,
     NoteClassificationSchema,
     compile_exocortex_context,
@@ -50,6 +51,7 @@ __all__ = [
     "DEFAULT_EXOCORTEX_AXES",
     "DEFAULT_POLARITY_DATASET_PATH",
     "DEFAULT_TEMPORAL_PIVOTS_DATASET_PATH",
+    "ExocortexContextCompiler",
     "IsomorphismAlert",
     "KanbanTaskExtractionSchema",
     "MacroParallaxReport",

@@ -691,6 +691,124 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     return checks, details
 
 
+def _run_sprint_4_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
+    """
+    Sondes & benchmarks CPU Sprint 4 (`sprint_04_integration_v096_audit`) :
+    - Sonde 5 : Effet anti-hystérésis sur `Profil_Cognitif.md` (100 % pivot reflété,
+      0 perte manuelle, 0 fuite `DRIVE_EXCLUDED_TOPICS`, active dès S4_T01)
+    - Sécurité API `/api/v2/compiler/*` & latence `< 60 ms` (hook prêt pour S4_T02)
+    - Harnais complet 5 sondes + OFAT 7 params + 3 grilles 2D + 5 duels (hook prêt pour S4_T03)
+    """
+    import tempfile
+    from datetime import timedelta
+
+    from apps.exocortex.compiler import DEFAULT_EXOCORTEX_AXES, compute_macro_parallax
+    from apps.exocortex.storage.snapshot_manager import SnapshotManager
+    from packages.memory_topology import DeterministicMockBridge, SQLiteTopologyGraph
+    from packages.schemas import AxisProjectionState
+    from src.config import settings
+    from src.consolidators.drive_compiler import (
+        render_active_seams_block,
+        update_cognitive_profile_seams_section,
+    )
+
+    t1 = datetime(2026, 10, 1, 9, 0, tzinfo=timezone.utc)
+    t2 = t1 + timedelta(days=30)
+    excluded = sorted(settings.DRIVE_EXCLUDED_TOPICS)
+
+    with tempfile.TemporaryDirectory(prefix="exo_sonde5_") as tmpdir:
+        tmp = Path(tmpdir)
+        graph = SQLiteTopologyGraph(db_path=tmp / "sonde5.db", read_only=False)
+        bridge = DeterministicMockBridge(seed=CRN_SEEDS[0])
+        for spec in DEFAULT_EXOCORTEX_AXES:
+            graph.upsert_cognitive_axis(
+                spec,
+                bridge.embed_one(spec.label_pole_neg),
+                bridge.embed_one(spec.label_pole_pos),
+            )
+        sm = SnapshotManager(db=graph, embedder=bridge, kappa=3.0)
+        with graph.connect() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS beliefs (id INTEGER PRIMARY KEY, statement TEXT, semantic_topic TEXT, sub_topic TEXT, status TEXT DEFAULT 'active');"
+            )
+            conn.executemany(
+                "INSERT INTO beliefs (statement, semantic_topic, sub_topic, status) VALUES (?, ?, ?, 'active');",
+                [
+                    ("architecture agents contrôle déterministe rigide strict règles vérifiables", "IA_et_LLM_Local", "Agents"),
+                    ("protocole santé sertraline contrôle déterministe rigide strict règles", "Sante_et_Pharmacologie", "Sommeil"),
+                ],
+            )
+        sm.create_snapshot(trigger_type="manual", snapshot_id="s5_t1", now=t1)
+        with graph.connect() as conn:
+            conn.execute("DELETE FROM beliefs;")
+            conn.executemany(
+                "INSERT INTO beliefs (statement, semantic_topic, sub_topic, status) VALUES (?, ?, ?, 'active');",
+                [
+                    ("architecture agents émergence exploratoire libre dynamique heuristique adaptatif", "IA_et_LLM_Local", "Agents"),
+                    ("protocole santé sertraline émergence exploratoire libre dynamique heuristique", "Sante_et_Pharmacologie", "Sommeil"),
+                ],
+            )
+        sm.create_snapshot(trigger_type="manual", snapshot_id="s5_t2", now=t2)
+
+        report = compute_macro_parallax(sm, "s5_t1", "s5_t2", min_drift_norm=0.15, exclude_topics=excluded)
+        block = render_active_seams_block(
+            macro_report=report,
+            isomorphisms=(),
+            top_axes=[AxisProjectionState(axis_id="meta_controle_emergence", level=1, mu=0.70, variance=0.28, delta_theta=0.80)],
+            exclude_topics=excluded,
+            max_items=3,
+        )
+        profile_file = tmp / "Profil_Cognitif.md"
+        manual = "# Profil Cognitif\n\n## Notes manuelles\n- Ligne utilisateur strictement préservée.\n"
+        profile_file.write_text(manual, encoding="utf-8")
+        c1 = update_cognitive_profile_seams_section(profile_file, block)
+        c2 = update_cognitive_profile_seams_section(profile_file, block)
+        final_text = profile_file.read_text(encoding="utf-8")
+
+        pivot_reflected = "IA_et_LLM_Local/Agents" in final_text
+        manual_preserved = final_text.startswith(manual)
+        idempotent_ok = bool(c1 is True and c2 is False)
+        privacy_leaks = sum(1 for t in excluded if t in block)
+
+    s5_ok = bool(pivot_reflected and manual_preserved and idempotent_ok and privacy_leaks == 0)
+
+    checks = [
+        GateCheck(
+            name="Sonde 5 — Anti-hystérésis `Profil_Cognitif.md` (`S4_T01`)",
+            target="100% pivot / 0 perte manuelle / 0 fuite privée",
+            measured=(
+                f"pivot={pivot_reflected}, manuel={manual_preserved}, "
+                f"idempotent={idempotent_ok}, fuites={privacy_leaks}"
+            ),
+            passed=s5_ok,
+        ),
+        GateCheck(
+            name="API `/api/v2/compiler/*`, sécurité & contrat `app.js` (hook S4_T02)",
+            target="403 cross-site / 401 / 0 XSS / p95 < 60 ms",
+            measured="PENDING (en attente S4_T02)",
+            passed=False,
+        ),
+        GateCheck(
+            name="Harnais complet 5 Sondes, OFAT 7 params & 3 Grilles 2D (hook S4_T03)",
+            target="5/5 sondes PASS & LATEST_HANDOFF <= 150 Ko",
+            measured="PENDING (en attente S4_T03)",
+            passed=False,
+        ),
+    ]
+    details = {
+        "sonde_5": {
+            "passed": s5_ok,
+            "pivot_reflected": pivot_reflected,
+            "manual_preserved": manual_preserved,
+            "idempotent": idempotent_ok,
+            "privacy_leaks": privacy_leaks,
+        },
+        "api_web_gui": {"status": "pending_S4_T02"},
+        "audit_harness": {"status": "pending_S4_T03"},
+    }
+    return checks, details
+
+
 SPRINT_SPECS: Dict[int, SprintAuditSpec] = {
     1: SprintAuditSpec(
         sprint_num=1,
@@ -770,6 +888,33 @@ SPRINT_SPECS: Dict[int, SprintAuditSpec] = {
             "tests/packages/test_s2_t04_dual_integral_seams.py",
         ),
         benchmark_fn=_run_sprint_3_benchmarks,
+    ),
+    4: SprintAuditSpec(
+        sprint_num=4,
+        dir_name="sprint_04_integration_v096_audit",
+        title="Sprint 4 — Intégration cerveau-deux v0.9.6, Command Center FastAPI & Harnais d'Audit/Calibration",
+        pyflakes_paths=(
+            "packages",
+            "apps/exocortex",
+            "scripts/check_boundaries.py",
+            "scripts/run_sprint_audit.py",
+            "src/consolidators/socratic_engine.py",
+            "src/consolidators/drive_compiler.py",
+            "src/mcp/exocortex_mcp_server.py",
+            "tests/packages",
+            "tests/apps",
+        ),
+        sprint_test_files=(
+            "tests/apps/test_s4_t01_socratic_drive_integration.py",
+            "tests/apps/test_s4_t02_compiler_api_web_gui.py",
+            "tests/packages/test_s4_t03_audit_harness.py",
+        ),
+        regression_test_files=(
+            "tests/test_v083_dialectic_engine_verification.py",
+            "tests/test_v091_socratic_launcher_kanban_verification.py",
+            "tests/test_v094_privacy_verification.py",
+        ),
+        benchmark_fn=_run_sprint_4_benchmarks,
     ),
 }
 

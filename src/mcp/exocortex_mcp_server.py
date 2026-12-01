@@ -331,7 +331,25 @@ def mcp_start_socratic_session(
             prompt = build_socratic_session_prompt(db, idea, graph_rag=_shared_graph_rag(db_manager), exclude_topics=private)
     except VRAMBusyError:
         prompt = build_socratic_session_prompt(db, idea, graph_rag=None, exclude_topics=private)
-    return {"idea_id": idea.get("id"), "title": idea["title"], "prompt": prompt}
+
+    differential_header = ""
+    try:
+        from src.consolidators.socratic_engine import build_socratic_differential_context
+
+        _, differential_header = build_socratic_differential_context(
+            idea_text=f"{idea.get('title', '')} {idea.get('pitch', '')}".strip(),
+            exclude_topics=sorted(private),
+            db=db,
+        )
+    except Exception:
+        differential_header = ""
+
+    return {
+        "idea_id": idea.get("id"),
+        "title": idea["title"],
+        "prompt": prompt,
+        "differential_header": differential_header,
+    }
 
 
 # Alias pour conformité aux spécifications fonctionnelles

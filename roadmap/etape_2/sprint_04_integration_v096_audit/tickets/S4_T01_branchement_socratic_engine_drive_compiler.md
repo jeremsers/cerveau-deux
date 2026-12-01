@@ -3,7 +3,7 @@ ticket_id: "S4_T01"
 sprint: "sprint_04_integration_v096_audit"
 epic: "Intégration Socrate & Drive Anti-Hystérésis"
 title: "Branchement socratic_engine.py (challenge_idea v2) et drive_compiler.py (bloc dynamique anti-hystérésis)"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "L"
 depends_on:
@@ -62,11 +62,11 @@ def update_cognitive_profile_seams_section(
 - **Herméticité tests :** tests exécutés exclusivement sur `tmp_path` (`Vault_Data/` réel strictement intact).
 
 ## 4. Critères d'Acceptation
-- [ ] `challenge_idea` v2 cite explicitement l'axe en tension, la valeur $|\Delta\theta|$, le `belief_id` historique à $t_1$ et les éventuels isomorphismes détectés.
-- [ ] En cas d'absence de `tree_snapshots` (premier démarrage), repli propre sur la micro-parallaxe + `CompiledCognitiveFrame` sans erreur.
-- [ ] `update_cognitive_profile_seams_section` insère ou met à jour le bloc Top-3 de façon idempotente (2 passages = contenu identique) sans jamais altérer les sections manuelles.
-- [ ] Un pivot sur une catégorie de `DRIVE_EXCLUDED_TOPICS` (ex. `Sante_et_Pharmacologie`) n'apparaît jamais dans le bloc exporté vers `00_CORE` ni dans les réponses MCP.
-- [ ] Non-régression complète des suites `test_v083_dialectic_engine_verification.py`, `test_v091_socratic_launcher_kanban_verification.py` et `test_v094_privacy_verification.py`.
+- [x] `challenge_idea` v2 cite explicitement l'axe en tension, la valeur $|\Delta\theta|$, le `belief_id` historique à $t_1$ et les éventuels isomorphismes détectés.
+- [x] En cas d'absence de `tree_snapshots` (premier démarrage), repli propre sur la micro-parallaxe + `CompiledCognitiveFrame` sans erreur.
+- [x] `update_cognitive_profile_seams_section` insère ou met à jour le bloc Top-3 de façon idempotente (2 passages = contenu identique) sans jamais altérer les sections manuelles.
+- [x] Un pivot sur une catégorie de `DRIVE_EXCLUDED_TOPICS` (ex. `Sante_et_Pharmacologie`) n'apparaît jamais dans le bloc exporté vers `00_CORE` ni dans les réponses MCP.
+- [x] Non-régression complète des suites `test_v083_dialectic_engine_verification.py`, `test_v091_socratic_launcher_kanban_verification.py` et `test_v094_privacy_verification.py`.
 
 ## 5. Critères de Sortie pour l'Audit
 - **Sonde 5 (Effet anti-hystérésis sur `Profil_Cognitif.md`) :** `100%` détection du pivot récent dans le bloc dynamique, `0` altération des sections manuelles, `0` fuite `DRIVE_EXCLUDED_TOPICS` (`PRIVACY_TOPIC_LEAK = 0`).
