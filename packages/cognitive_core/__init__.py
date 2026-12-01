@@ -25,9 +25,15 @@ from packages.cognitive_core.pipeline_stages import (
     weight_beliefs_contextual,
 )
 
+from packages.cognitive_core.transmission import (
+    ContextTransmissionProjector,
+    TransmissionRenderOptions,
+)
+
 __all__ = [
     "BipolarProjector",
     "CognitiveLoadSignals",
+    "ContextTransmissionProjector",
     "CrossPolarityReport",
     "DualIntegralResult",
     "HierarchicalAxisScore",
@@ -36,6 +42,7 @@ __all__ = [
     "REGIME_K3_THRESHOLD",
     "RegimeAllocation",
     "SatietyState",
+    "TransmissionRenderOptions",
     "aggregate_meta_axes",
     "assert_axis_cross_polarity",
     "compute_micro_parallax",

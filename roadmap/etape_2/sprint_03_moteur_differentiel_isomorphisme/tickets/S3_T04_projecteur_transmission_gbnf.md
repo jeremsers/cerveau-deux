@@ -3,7 +3,7 @@ ticket_id: "S3_T04"
 sprint: "sprint_03_moteur_differentiel_isomorphisme"
 epic: "Projecteur de Transmission & Grammaires GBNF"
 title: "Projecteur de transmission (CompiledCognitiveFrame -> contexte compact) et grammaires GBNF anti-troncature"
-status: "planned"
+status: "done"
 priority: "P0"
 complexity: "M"
 depends_on:
@@ -66,12 +66,12 @@ def split_thought_and_reply(raw_output: str) -> Tuple[str, str, List[str]]: ... 
 - **Herméticité tests :** zéro mutation de `Vault_Data/`.
 
 ## 4. Critères d'Acceptation
-- [ ] `CompiledCognitiveFrame` généré valide intégralement le contrat JSON §5.1 de la Bible.
-- [ ] `render_header_block` produit un en-tête compact (`<= max_chars`), déterministe, sans guillemets littéraux dans les labels et sans phrase coupée.
-- [ ] `compute_additive_token_budget` garantit `max_tokens_total = reply_max_tokens + thinking_budget` (et `reply_max_tokens` exact quand `thinking_budget == 0` en régime $K=1$).
-- [ ] `split_thought_and_reply` sépare proprement `thinking_text` et `reply_text` sur `<|channel>thought...<channel|>` et `<think>...</think>`, et lève le drapeau `UNCLOSED_THOUGHT` si la balise n'est pas refermée.
-- [ ] `compile_pydantic_to_gbnf` génère une grammaire GBNF syntaxiquement valide pour les schémas critiques (Kanban, classification, audit de cohérence).
-- [ ] Latence bout-en-bout des 7 étages CPU (`S2_T01` → `S3_T04`) **`< 50 ms`** (p95).
+- [x] `CompiledCognitiveFrame` généré valide intégralement le contrat JSON §5.1 de la Bible.
+- [x] `render_header_block` produit un en-tête compact (`<= max_chars`), déterministe, sans guillemets littéraux dans les labels et sans phrase coupée.
+- [x] `compute_additive_token_budget` garantit `max_tokens_total = reply_max_tokens + thinking_budget` (et `reply_max_tokens` exact quand `thinking_budget == 0` en régime $K=1$).
+- [x] `split_thought_and_reply` sépare proprement `thinking_text` et `reply_text` sur `<|channel>thought...<channel|>` et `<think>...</think>`, et lève le drapeau `UNCLOSED_THOUGHT` si la balise n'est pas refermée.
+- [x] `compile_pydantic_to_gbnf` génère une grammaire GBNF syntaxiquement valide pour les schémas critiques (Kanban, classification, audit de cohérence).
+- [x] Latence bout-en-bout des 7 étages CPU (`S2_T01` → `S3_T04`) **`< 50 ms`** (p95).
 
 ## 5. Critères de Sortie pour l'Audit
 - `0` drapeau `TRUNCATED_SENTENCE`, `0` drapeau `QUOTE_LEAK`, `0` drapeau `UNCLOSED_THOUGHT` sur les cas nominaux.

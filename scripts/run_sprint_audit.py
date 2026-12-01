@@ -442,8 +442,12 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     import numpy as np
 
     from apps.exocortex.compiler import (
+        build_exocortex_stage1_projector,
+        evaluate_polarity_dataset,
+        evaluate_sonde_2_budget_k3,
         evaluate_sonde_3_macro_parallax,
         evaluate_sonde_4_isomorphism,
+        evaluate_sprint3_transmission_and_latency,
         run_sprint3_isomorphism_calibration,
     )
     from packages.cognitive_core import compute_micro_parallax
@@ -541,6 +545,43 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
     s3_cal_best = s3_cal["best_2d_point"]
     s3_cal_ok = bool(s3_cal["ofat_non_flat"] and float(s3_cal_best["pareto_score"]) >= 0.85)
 
+    tx_res = evaluate_sprint3_transmission_and_latency(
+        seeds=CRN_SEEDS,
+        n_payloads=100,
+        n_latency_requests=200,
+    )
+    tx_triage_ok = bool(
+        tx_res["truncated_sentence_count"] == 0
+        and tx_res["quote_leak_count"] == 0
+        and tx_res["privacy_leak_count"] == 0
+        and tx_res["iso_cap_violations"] == 0
+        and tx_res["max_chars_violations"] == 0
+    )
+    tx_gbnf_ok = bool(
+        tx_res["gbnf_valid"]
+        and tx_res["additive_budget_k1_ok"]
+        and tx_res["additive_budget_k3_ok"]
+        and float(tx_res["unclosed_thought_detection_rate"]) == 1.0
+        and int(tx_res["unclosed_false_positives"]) == 0
+    )
+    tx_lat_ok = float(tx_res["latency_7_stages_p95_ms"]) < 50.0
+
+    # Non-régression Sondes 1 & 2 (AUDIT_PLAN.md Sprint 3)
+    s1_nr = evaluate_polarity_dataset(
+        build_exocortex_stage1_projector(kappa=3.0, seed=CRN_SEEDS[0]),
+        min_accuracy=0.90,
+        min_separation=0.60,
+    )
+    s2_nr = evaluate_sonde_2_budget_k3(seed=CRN_SEEDS[0])
+    s12_nr_ok = bool(
+        float(s1_nr["accuracy"]) >= 0.90
+        and float(s1_nr["mean_separation"]) >= 0.60
+        and int(s1_nr["privacy_leaks"]) == 0
+        and int(s2_nr["k_violations"]) == 0
+        and float(s2_nr["mean_variance_reduction"]) >= 0.25
+        and bool(s2_nr["satiety_rotation_ok"])
+    )
+
     checks = [
         GateCheck(
             name="Micro-parallaxe de session (`S3_T01`, pivots & angles morts)",
@@ -576,10 +617,37 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             passed=s3_cal_ok,
         ),
         GateCheck(
-            name="Latence 7 étages CPU & triage transmission/GBNF (hook S3_T04)",
-            target="p95 < 50 ms / 0 troncature",
-            measured="PENDING (en attente S3_T04)",
-            passed=False,
+            name="Triage mécanique transmission (`100` payloads : `TRUNCATED`, `QUOTE_LEAK`, `PRIVACY`)",
+            target="0 défaut / iso<=3 / <=max_chars",
+            measured=(
+                f"trunc={tx_res['truncated_sentence_count']}, quote={tx_res['quote_leak_count']}, "
+                f"priv={tx_res['privacy_leak_count']}, iso_cap={tx_res['iso_cap_violations']}"
+            ),
+            passed=tx_triage_ok,
+        ),
+        GateCheck(
+            name="Grammaires GBNF, budget additif & détection `UNCLOSED_THOUGHT`",
+            target="GBNF OK / 100% UNCLOSED_THOUGHT",
+            measured=(
+                f"gbnf={tx_res['gbnf_valid']}, unclosed={tx_res['unclosed_thought_detection_rate']:.0%} "
+                f"(FP={tx_res['unclosed_false_positives']}), budget K1/K3 OK"
+            ),
+            passed=tx_gbnf_ok,
+        ),
+        GateCheck(
+            name="Latence bout-en-bout 7 étages CPU (`200` requêtes, p95)",
+            target="< 50 ms (p95)",
+            measured=f"p50={tx_res['latency_7_stages_p50_ms']:.2f} ms / p95={tx_res['latency_7_stages_p95_ms']:.2f} ms",
+            passed=tx_lat_ok,
+        ),
+        GateCheck(
+            name="Non-régression Sondes 1 & 2 (polarité croisée & plafond K <= 3)",
+            target="S1 PASS & S2 PASS",
+            measured=(
+                f"S1 acc={s1_nr['accuracy']:.1%}, sép={s1_nr['mean_separation']:.2f} / "
+                f"S2 viol={s2_nr['k_violations']}, réd.var={s2_nr['mean_variance_reduction']:.1%}"
+            ),
+            passed=s12_nr_ok,
         ),
     ]
     details = {
@@ -613,7 +681,12 @@ def _run_sprint_3_benchmarks() -> Tuple[List[GateCheck], Dict[str, Any]]:
             "p95_ms": round(s4_p95, 3),
             "calibration": s3_cal,
         },
-        "transmission_gbnf": {"status": "pending_S3_T04"},
+        "transmission_gbnf": tx_res,
+        "non_regression_s1_s2": {
+            "passed": s12_nr_ok,
+            "sonde_1_accuracy": s1_nr["accuracy"],
+            "sonde_2_k_violations": s2_nr["k_violations"],
+        },
     }
     return checks, details
 
