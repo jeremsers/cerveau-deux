@@ -66,6 +66,7 @@ takeout_staging/*
 credentials.json
 
 # --- Exports & Dumps Temporaires ---
+audits/BIG_HANDOFF_*.md
 repomix-output.xml
 repomix-output.txt
 *.log

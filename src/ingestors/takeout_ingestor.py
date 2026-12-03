@@ -87,6 +87,62 @@ class DistilledConceptSchema(BaseModel):
     entities: List[str] = Field(default_factory=list, description="0 à 5 entités nommées précises (outils, projets, œuvres), nom canonique.")
 
 
+_DISTILLED_CLOSING_PUNCT = frozenset({".", "!", "?", ")", "]"})
+
+
+def validate_distilled_concept_completeness(
+    distilled: DistilledConceptSchema,
+    require_sub_topic: bool = True,
+) -> List[str]:
+    """
+    Garde-fou mécanique anti-troncature silencieuse post-`repair_truncated_json` (v0.9.7).
+
+    Vérifie qu'une fiche destinée à être indexée (`is_worth_indexing=True`) n'a pas été
+    coupée en milieu de phrase ni privée de ses champs finaux obligatoires :
+    - `TRUNCATED_SENTENCE` : corps vide, bloc de code ```` ``` ```` non refermé, dernière
+      ligne non vide coupée sans ponctuation terminale propre (ou parenthèse/crochet ouvert,
+      ou ellipse `...` / `…`).
+    - `MISSING_SUB_TOPIC` : champ `sub_topic` absent/vide (symptôme typique d'un JSON
+      tronqué avant les champs finaux et refermé par `repair_truncated_json`).
+
+    Retourne une liste vide si la fiche est complète, sinon la liste des codes de défaut.
+    """
+    if not distilled.is_worth_indexing:
+        return []
+
+    from packages.llm_runtime.prompt_guards import audit_transmission_triage
+
+    defects: List[str] = []
+    body = (distilled.synthesized_markdown_body or "").strip()
+    if not body:
+        defects.append("TRUNCATED_SENTENCE:empty_body")
+    else:
+        if body.count("```") % 2 != 0:
+            defects.append("TRUNCATED_SENTENCE:unclosed_code_block")
+
+        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        last_line = lines[-1] if lines else ""
+        if last_line and last_line != "```":
+            # Retire uniquement les délimiteurs Markdown/guillemets fermants en fin de ligne
+            core_line = last_line.rstrip("*_\"'»` ")
+            triage_flags = audit_transmission_triage(core_line) if core_line else ["TRUNCATED_SENTENCE"]
+            if (
+                not core_line
+                or core_line.endswith("...")
+                or core_line.endswith("…")
+                or core_line.count("(") != core_line.count(")")
+                or core_line.count("[") != core_line.count("]")
+                or core_line[-1] not in _DISTILLED_CLOSING_PUNCT
+                or "TRUNCATED_SENTENCE" in triage_flags
+            ):
+                defects.append("TRUNCATED_SENTENCE:unclosed_final_sentence")
+
+    if require_sub_topic and not (distilled.sub_topic and str(distilled.sub_topic).strip()):
+        defects.append("MISSING_SUB_TOPIC")
+
+    return defects
+
+
 from src.ingestors.takeout_parsers import (
     FRENCH_MONTH_MAP,
     ParsedTurn,
@@ -931,6 +987,9 @@ def initialize_meta_and_concepts(
                         system=PROMPT_SESSION_DISTILLATION_SYSTEM,
                         response_model=DistilledConceptSchema,
                     )
+                    defects = validate_distilled_concept_completeness(distilled_cloud, require_sub_topic=False)
+                    if defects:
+                        raise ValueError(f"Sortie distillation tronquée/incomplète : {', '.join(defects)}")
                     _, st = save_distilled_concept_note(sess, distilled_cloud, db, allow_quarantine=False)
                     _record(st, sess)
                 except Exception as exc:
@@ -987,6 +1046,9 @@ def initialize_meta_and_concepts(
                             num_predict=8192,
                             allow_model_switch_fallback=False,
                         )
+                        defects = validate_distilled_concept_completeness(distilled)
+                        if defects:
+                            raise ValueError(f"Sortie Vague 1 tronquée/incomplète : {', '.join(defects)}")
                     except Exception as exc:
                         logger.warning("Échec Vague 1 pour session %s (%s). Mise en file d'attente Vague 2.", sess.session_id, exc)
                         vague2_queue.append(sess)
@@ -1027,6 +1089,9 @@ def initialize_meta_and_concepts(
                         num_predict=4096,
                         allow_model_switch_fallback=False,
                     )
+                    defects = validate_distilled_concept_completeness(distilled)
+                    if defects:
+                        raise ValueError(f"Sortie Vague 2 tronquée/incomplète : {', '.join(defects)}")
                 except Exception as exc:
                     logger.warning("Échec Vague 2 pour session %s (%s). Mise en file d'attente Vague 3 (12B).", sess.session_id, exc)
                     vague3_queue.append(sess)
@@ -1072,6 +1137,10 @@ def initialize_meta_and_concepts(
                         num_predict=4096,
                         allow_model_switch_fallback=False,
                     )
+                    defects = validate_distilled_concept_completeness(distilled)
+                    if defects:
+                        distilled = None
+                        raise ValueError(f"Sortie Vague 3 tronquée/incomplète : {', '.join(defects)}")
                 except Exception as exc:
                     logger.error("Échec définitif Vague 3 pour session %s (%s). Quarantaine #A_Trier.", sess.session_id, exc)
 
